@@ -7,6 +7,7 @@ const { EventEmitter } = require('node:events');
 
 async function boot(gotLock = true) {
   const windows = [];
+  const printJobs = [];
   const handlers = new Map();
   const app = new EventEmitter();
   let readyCalls = 0, quitCalls = 0;
@@ -21,10 +22,12 @@ async function boot(gotLock = true) {
     constructor() {
       super(); this.destroyed = false; this.visible = true; this.minimized = false;
       this.webContents = new EventEmitter();
-      Object.assign(this.webContents, { setWindowOpenHandler() {}, setZoomFactor() {} });
+      Object.assign(this.webContents, { setWindowOpenHandler() {}, setZoomFactor() {},
+        print(options, done) { printJobs.push(options.deviceName); done(true); } });
       windows.push(this);
     }
     loadURL() { return Promise.resolve(); }
+    destroy() { this.destroyed = true; }
     isDestroyed() { return this.destroyed; }
     isMinimized() { return this.minimized; }
     restore() { this.minimized = false; }
@@ -37,7 +40,7 @@ async function boot(gotLock = true) {
     __dirname: path.join(__dirname, '..'), process: { platform: 'win32' }, URL, setTimeout() {}, setInterval() {}
   });
   await new Promise(setImmediate);
-  return { app, windows, handlers, readyCalls: () => readyCalls, quitCalls: () => quitCalls };
+  return { app, windows, handlers, printJobs, readyCalls: () => readyCalls, quitCalls: () => quitCalls };
 }
 
 test('secondary process exits without starting another window or updater', async () => {
@@ -77,4 +80,22 @@ test('print bridge rejects oversized or malformed receipt data', async () => {
     const result = await f.handlers.get('md:imprimir')(event,{bytes});
     assert.equal(result.ok,false); assert.match(result.motivo,/inválido/);
   }
+});
+
+test('the orders window can list and print after the original window closes', async () => {
+  const f = await boot();
+  const original = f.windows[0];
+  original.destroy();
+  original.emit('closed');
+  const frame = {url:'https://mydeliveryfood.com.br/pedidos.html'};
+  const sender = {mainFrame: frame, isDestroyed: () => false,
+    getPrintersAsync: async () => [{name:'EPSON TM-T20', isDefault:true}]};
+  const event = {senderFrame: frame, sender};
+  const printers = await f.handlers.get('md:listar-impressoras')(event);
+  assert.equal(printers[0]?.name, 'EPSON TM-T20');
+  const result = await f.handlers.get('md:imprimir')(event, {
+    bytes:[65,10], target:'all', orderId:42, restaurantSlug:'teste'
+  });
+  assert.equal(result.ok, true, result.motivo);
+  assert.deepEqual(f.printJobs, ['EPSON TM-T20']);
 });

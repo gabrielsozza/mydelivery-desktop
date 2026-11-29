@@ -19,7 +19,10 @@ if (!gotLock) { app.quit(); }
 
 let win = null;
 let printingWindow = null;
-const printing = createPrintingService({ app, BrowserWindow, rawPrint: printModule.imprimirRaw, getContents: () => win.webContents });
+const printing = createPrintingService({ app, BrowserWindow, rawPrint: printModule.imprimirRaw, getContents: () => {
+  const active = [win, printingWindow].find(window => window && !window.isDestroyed());
+  return active?.webContents;
+} });
 
 function abrirConfiguracaoImpressora() {
   if (printingWindow && !printingWindow.isDestroyed()) { printingWindow.show(); printingWindow.focus(); return; }
@@ -201,7 +204,7 @@ ipcMain.handle('md:imprimir', async (event, payload) => {
     const target = payload && payload.target || 'all';
     if (!['all', 'kitchen', 'cashier'].includes(target)) throw new Error('Destino de impressão inválido.');
     const forceKitchenCompact = payload && payload.forceKitchenCompact === true;
-    return await printing.print(bytes, printerName, { restaurantSlug, target, forceKitchenCompact, orderChannel:payload.orderChannel, itemSpans:payload.itemSpans,orderId:payload.orderId,report:payload.report===true });
+    return await printing.print(bytes, printerName, { printerSource: event.sender, restaurantSlug, target, forceKitchenCompact, orderChannel:payload.orderChannel, itemSpans:payload.itemSpans,orderId:payload.orderId,report:payload.report===true });
   } catch (e) {
     return { ok: false, motivo: e && e.message ? e.message : String(e) };
   }
@@ -209,7 +212,7 @@ ipcMain.handle('md:imprimir', async (event, payload) => {
 
 // Lista as impressoras disponíveis (pra o dono escolher a térmica no painel).
 ipcMain.handle('md:listar-impressoras', async event => {
-  try { if (!trustedPrintSender(event)) return []; return await printing.list(); }
+  try { if (!trustedPrintSender(event)) return []; return await printing.list(event.sender); }
   catch (e) { return []; }
 });
 
@@ -277,7 +280,7 @@ ipcMain.handle('md:config-impressora', async (event, action, value) => {
       if (settingsSender(event) && value?.name) return await printing.test(value.name,value.direct===true);
       if (trustedPrintSender(event)) {
         const cfg=printing.settings();
-        return await printing.test(cfg.printerName || selectPrinter(await printing.list()).name,false);
+        return await printing.test(cfg.printerName || selectPrinter(await printing.list(event.sender)).name,false,event.sender);
       }
       return await printing.test();
     }

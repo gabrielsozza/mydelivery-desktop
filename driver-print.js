@@ -57,7 +57,11 @@ function createPrintingService({ app, BrowserWindow, rawPrint, getContents }) {
     }
     return { routes, fiscal, mainReceipt: saved.mainReceipt === 'kitchen' ? 'kitchen' : 'full', printerName: typeof saved.printerName === 'string' ? saved.printerName : '', width: saved.width === 58 ? 58 : 80, mode: ['auto', 'driver', 'raw'].includes(saved.mode) ? saved.mode : 'auto', extras: Array.isArray(saved.extras)?saved.extras.filter(x=>x&&typeof x.printerName==='string'&&x.printerName).map(x=>({printerName:x.printerName,width:x.width===58?58:80,mode:['auto','driver','raw'].includes(x.mode)?x.mode:'auto',receipt:x.receipt==='full'?'full':'kitchen'})):[], kitchen: saved.kitchen && typeof saved.kitchen.printerName === 'string' && saved.kitchen.printerName ? { ...(saved.kitchen.receipt ? {receipt:saved.kitchen.receipt} : {}), printerName: saved.kitchen.printerName, width: saved.kitchen.width === 58 ? 58 : 80, mode: ['auto', 'driver', 'raw'].includes(saved.kitchen.mode) ? saved.kitchen.mode : 'auto' } : null };
   }
-  async function list() { return getContents().getPrintersAsync(); }
+  async function list(source) {
+    const contents = source && !source.isDestroyed() ? source : getContents();
+    if (!contents || contents.isDestroyed?.()) throw Error('Abra o painel do MyDelivery para acessar a impressora.');
+    return contents.getPrintersAsync();
+  }
   async function save(value) {
     if (!value || typeof value.printerName !== 'string' || ![58, 80].includes(value.width) || !['auto', 'driver', 'raw'].includes(value.mode)) throw new Error('Configuração de impressão inválida.');
     if (value.mainReceipt && !['full','kitchen'].includes(value.mainReceipt)) throw Error('Escolha o conteúdo da comanda principal.');
@@ -170,7 +174,7 @@ function createPrintingService({ app, BrowserWindow, rawPrint, getContents }) {
     fs.renameSync(progressFile() + '.tmp', progressFile());
   }
   async function send(bytes, explicitName, context) {
-    const config = settings(), printers = await list();
+    const config = settings(), printers = await list(context?.printerSource);
     const rules = Object.hasOwn(config.routes,context?.restaurantSlug) && config.routes[context.restaurantSlug];
     if (rules && (context?.report || context?.target === 'cashier')) {
       const mainName=selectPrinter(printers,config.printerName).name;
@@ -264,11 +268,11 @@ function createPrintingService({ app, BrowserWindow, rawPrint, getContents }) {
     queue = job.catch(() => {});
     return job;
   }
-  function test(name, direct) {
+  function test(name, direct, source) {
     if (name) {
       if (!pendingTest) {
         const job = queue.then(async () => {
-          const printer=selectPrinter(await list(),name);
+          const printer=selectPrinter(await list(source),name);
           const cfg=settings();
           const match=[cfg.fiscal,cfg,cfg.kitchen,...cfg.extras].find(p=>p?.printerName===name);
           return sendOne(testBytes,{width:match?.width || 80,mode:direct?'raw':'driver'},printer,{testReceipt:true});
