@@ -17,7 +17,15 @@ function Stop-TestApp {
 function Install-App {
   Stop-TestApp
   # NSIS requires /D to be last and unquoted, even when the path contains spaces.
-  $p = Start-Process -FilePath $Installer -ArgumentList "/S /D=$installDir" -PassThru -Wait
+  Write-Output "Starting installation in $installDir"
+  $p = Start-Process -FilePath $Installer -ArgumentList "/S /D=$installDir" -PassThru
+  for ($n=0; $n -lt 12; $n++) {
+    if ($p.WaitForExit(5000)) { break }
+    Get-Process -Name 'MyDelivery*','Uninstall*' -ErrorAction SilentlyContinue | Select-Object Id,ProcessName,MainWindowTitle,Responding | Out-Host
+    if (Test-Path $installDir) { Get-ChildItem $installDir | Select-Object -First 4 Name,Length | Out-Host }
+  }
+  if (!$p.HasExited) { throw 'Installer did not finish within 60 seconds.' }
+  Write-Output "Installer exit: $($p.ExitCode)"
   if ($p.ExitCode -ne 0) {
     Get-WinEvent -FilterHashtable @{ LogName='Application'; Id=1000; StartTime=(Get-Date).AddMinutes(-2) } -ErrorAction SilentlyContinue |
       Where-Object { $_.Message -match 'MyDelivery-Setup' } |
