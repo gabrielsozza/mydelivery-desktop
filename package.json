@@ -1,7 +1,7 @@
 {
   "name": "mydelivery-desktop",
   "productName": "MyDelivery",
-  "version": "1.0.59",
+  "version": "1.0.60",
   "description": "MyDelivery Desktop — abre o painel MyDelivery numa janela de app com impressão automática nativa.",
   "author": "MyDelivery",
   "main": "main.js",
@@ -18,7 +18,7 @@
   },
   "devDependencies": {
     "electron": "^31.0.0",
-    "electron-builder": "^24.13.3"
+    "electron-builder": "26.18.0"
   },
   "build": {
     "appId": "br.com.mydeliveryfood.desktop",
@@ -84,6 +84,9 @@
         "releaseType": "draft"
       }
     ],
-    "afterPack": "build/afterPack.js"
+    "afterPack": "build/afterPack.js",
+    "toolsets": {
+      "nsis": "1.2.1"
+    }
   }
 }
