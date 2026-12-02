@@ -137,6 +137,7 @@ app.whenReady().then(async () => {
     assert.ok(itemFonts.length > 0 && itemFonts.every(size=>width === 58 ? size === '12.5px' : ['15px','16px'].includes(size)));
     fs.writeFileSync(path.join(output,`kitchen-${width}mm.png`),(await receipt.webContents.capturePage()).toPNG());
   }
+  const rasterWindow = new BrowserWindow({show:false,width:720,height:800, webPreferences:{sandbox:true,javascript:false,backgroundThrottling:false}});
   for (const width of [58,80]) {
     let shortHeight;
     for (const count of [1,12]) {
@@ -148,8 +149,9 @@ app.whenReady().then(async () => {
       else assert.ok(bounds.height > shortHeight * 2);
       console.log('Checking thermal artwork',width,count);
       const {receiptRaster} = require('../receipt-raster');
-      const raster = await receiptRaster(receipt.webContents,width,true,bounds.height);
+      const raster = await receiptRaster(rasterWindow.webContents,width,true,bounds.height,receiptDocument(bytes,width,true));
       let offset = 2, heightDots = 0, inkRows = 0;
+      const pixelRows=[];
       while (raster[offset+1] === 118) {
         const stride = raster.readUInt16LE(offset+4), rows = raster.readUInt16LE(offset+6);
         assert.equal(stride,width===58?48:72);
@@ -158,6 +160,7 @@ app.whenReady().then(async () => {
           const row=raster.subarray(offset,offset+stride);
           assert.equal(row[0] | row.at(-1),0,'Paper edges must be clear');
           if(row.some(byte=>byte)) inkRows++;
+          pixelRows.push(row);
           offset+=stride;
         }
         heightDots+=rows;
@@ -165,6 +168,11 @@ app.whenReady().then(async () => {
       assert.ok(inkRows>heightDots/5,'Raster must contain text along the receipt');
       assert.ok(Math.abs(heightDots-bounds.height*203.2/96)<heightDots*0.02+3, JSON.stringify({width,count,heightDots,bounds}));
       assert.deepEqual([...raster.subarray(offset)],[29,86,66,0]);
+      const stride=width===58?48:72;
+      const inkNearPrice=pixelRows.some(row=>row.subarray(Math.floor(stride*0.65)).some(byte=>byte));
+      assert.ok(inkNearPrice,'The receipt must use the printable width at thermal resolution');
+      if (heightDots>540) assert.ok(!Buffer.concat(pixelRows.slice(0,60)).equals(Buffer.concat(pixelRows.slice(480,540))),
+        'The second tile must continue the receipt instead of repeating its header');
       if (width===80 && count===1) {
         const row=await receipt.webContents.executeJavaScript(`(() => {
           const [name,price] = document.querySelectorAll('.amount-row>span');
@@ -177,7 +185,7 @@ app.whenReady().then(async () => {
       assert.equal((pdf.toString('latin1').match(/\/Type \/Page\b/g)||[]).length,1);
     }
   }
-  receipt.destroy(); clearTimeout(watchdog);
+  rasterWindow.destroy(); receipt.destroy(); clearTimeout(watchdog);
   console.log('PRINT RENDER PASS: settings/preload, persisted selection, receipt document and PDF; output:',output);
   app.exit(0);
 }).catch(error=>{console.error(error);clearTimeout(watchdog);app.exit(1);});

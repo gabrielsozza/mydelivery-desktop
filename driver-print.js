@@ -159,7 +159,7 @@ function createPrintingService({ app, BrowserWindow, rawPrint, getContents, rast
         // Keep one spool job and the configured cutter behavior for the entire receipt.
         const cut = [Buffer.from([29,86,1]), Buffer.from([29,86,0]), Buffer.from([29,86,66,0])].some(tail => bytes.subarray(-tail.length).equals(tail));
         const contents = printWindow.webContents;
-        const artwork = measuredBox(contents,'body').then(({height}) => rasterize(contents,config.width,cut,height));
+        const artwork = measuredBox(contents,'body').then(({height}) => rasterize(contents,config.width,cut,height,html));
         let timer;
         const timeout = new Promise((_,reject) => {
           timer = setTimeout(() => reject(Error('A comanda demorou para ficar pronta nesta impressora.')),45000);
