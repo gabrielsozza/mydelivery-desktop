@@ -151,14 +151,20 @@ function createPrintingService({ app, BrowserWindow, rawPrint, getContents, rast
       pageSize: { width: config.width * 1000, height: testHeightMm * 1000 },
       pageRanges: [{ from: 0, to: 0 }]
     } : {};
-    const printWindow = new BrowserWindow({ show: false, width: 480, height: 800, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: false, backgroundThrottling: false } });
+    const printWindow = new BrowserWindow({ show: false, width: direct ? 720 : 480, height: 800, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: false, backgroundThrottling: false } });
     try {
       try { await printWindow.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html)); }
       catch (_) { throw new Error('Não foi possível preparar o cupom para impressão.'); }
       if (direct) {
         // Keep one spool job and the configured cutter behavior for the entire receipt.
         const cut = [Buffer.from([29,86,1]), Buffer.from([29,86,0]), Buffer.from([29,86,66,0])].some(tail => bytes.subarray(-tail.length).equals(tail));
-        const raster = await rasterize(printWindow.webContents, config.width, cut);
+        const contents = printWindow.webContents;
+        const artwork = measuredBox(contents,'body').then(({height}) => rasterize(contents,config.width,cut,height));
+        let timer;
+        const timeout = new Promise((_,reject) => {
+          timer = setTimeout(() => reject(Error('A comanda demorou para ficar pronta nesta impressora.')),45000);
+        });
+        const raster = await Promise.race([artwork,timeout]).finally(() => clearTimeout(timer));
         await rawPrint(raster, printer.name);
         return { ok: true, printerName: printer.name, via: 'raw' };
       }

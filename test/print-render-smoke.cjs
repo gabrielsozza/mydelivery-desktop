@@ -58,7 +58,7 @@ app.whenReady().then(async () => {
     assert.equal(value,'Seguir delivery · '+label);
   }
   ui.destroy();
-  const receipt = new BrowserWindow({show:false,width:420,height:1200,webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false,javascript:true,backgroundThrottling:false}});
+  const receipt = new BrowserWindow({show:false,width:720,height:1200,webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false,javascript:true,backgroundThrottling:false}});
   await receipt.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(receiptDocument(require('./fixtures/receipt.json'))));
   const pdf = await receipt.webContents.printToPDF({printBackground:true,pageSize:'A4'});
   assert.ok(pdf.length > 5000);
@@ -146,8 +146,9 @@ app.whenReady().then(async () => {
       assert.ok(bounds.top <= 5 && bounds.last.includes('Nova York'));
       if (count === 1) shortHeight = bounds.height;
       else assert.ok(bounds.height > shortHeight * 2);
+      console.log('Checking thermal artwork',width,count);
       const {receiptRaster} = require('../receipt-raster');
-      const raster = await receiptRaster(receipt.webContents,width,true);
+      const raster = await receiptRaster(receipt.webContents,width,true,bounds.height);
       let offset = 2, heightDots = 0, inkRows = 0;
       while (raster[offset+1] === 118) {
         const stride = raster.readUInt16LE(offset+4), rows = raster.readUInt16LE(offset+6);
