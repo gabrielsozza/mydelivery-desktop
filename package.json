@@ -1,7 +1,7 @@
 {
   "name": "mydelivery-desktop",
   "productName": "MyDelivery",
-  "version": "1.0.62",
+  "version": "1.0.63",
   "description": "MyDelivery Desktop — abre o painel MyDelivery numa janela de app com impressão automática nativa.",
   "author": "MyDelivery",
   "main": "main.js",
@@ -39,6 +39,7 @@
       "station-settings.js",
       "station-settings.css",
       "receipt-document.js",
+      "receipt-raster.js",
       "print-settings.html",
       "print-settings.js",
       "build/**/*"

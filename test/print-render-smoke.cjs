@@ -46,12 +46,17 @@ app.whenReady().then(async () => {
   await ui.webContents.executeJavaScript(`const select=(field,value)=>{field.value=value;field.dispatchEvent(new Event('change'));};
     select(document.querySelector('[aria-label="COZINHA · iFood"]'),'whole');
     select(document.querySelector('#order-source'),'delivery');
-    select(document.querySelector('[aria-label="BAR · Delivery da loja"]'),'off');
+    select(document.querySelector('[aria-label="BAR · Delivery da loja (entrega e retirada)"]'),'off');
     document.querySelector('#save').click();`);
   await new Promise(resolve=>setTimeout(resolve,100));
   assert.equal(settings.routingUpdate.rules.channelReceipts.ifood.COZINHA,'whole');
   assert.equal(settings.routingUpdate.rules.channelReceipts.delivery.BAR,'off');
   assert.deepEqual(settings.routingUpdate.rules.cashierChannels,['ifood','delivery']);
+  await ui.webContents.executeJavaScript("select(document.querySelector('#order-source'),'retirada')");
+  for (const [name,label] of [['Caixa','pedido completo'],['BAR','Não imprimir']]) {
+    const value=await ui.webContents.executeJavaScript(`document.querySelector('[aria-label="${name} · Personalizar retirada"]').selectedOptions[0].text`);
+    assert.equal(value,'Seguir delivery · '+label);
+  }
   ui.destroy();
   const receipt = new BrowserWindow({show:false,width:420,height:1200,webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false,javascript:true}});
   await receipt.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(receiptDocument(require('./fixtures/receipt.json'))));
@@ -141,6 +146,32 @@ app.whenReady().then(async () => {
       assert.ok(bounds.top <= 5 && bounds.last.includes('Nova York'));
       if (count === 1) shortHeight = bounds.height;
       else assert.ok(bounds.height > shortHeight * 2);
+      const {receiptRaster} = require('../receipt-raster');
+      const raster = await receiptRaster(receipt.webContents,width,true);
+      let offset = 2, heightDots = 0, inkRows = 0;
+      while (raster[offset+1] === 118) {
+        const stride = raster.readUInt16LE(offset+4), rows = raster.readUInt16LE(offset+6);
+        assert.equal(stride,width===58?48:72);
+        offset += 8;
+        for (let y=0;y<rows;y++) {
+          const row=raster.subarray(offset,offset+stride);
+          assert.equal(row[0] | row.at(-1),0,'Paper edges must be clear');
+          if(row.some(byte=>byte)) inkRows++;
+          offset+=stride;
+        }
+        heightDots+=rows;
+      }
+      assert.ok(inkRows>heightDots/5,'Raster must contain text along the receipt');
+      assert.ok(Math.abs(heightDots-bounds.height*203.2/96)<heightDots*0.02+3, JSON.stringify({width,count,heightDots,bounds}));
+      assert.deepEqual([...raster.subarray(offset)],[29,86,66,0]);
+      if (width===80 && count===1) {
+        const row=await receipt.webContents.executeJavaScript(`(() => {
+          const [name,price] = document.querySelectorAll('.amount-row>span');
+          return [name,price].map(el=>({top:el.offsetTop,weight:getComputedStyle(el).fontWeight}));
+        })()`);
+        assert.equal(row[0].top,row[1].top);
+        assert.equal(row[0].weight,'900');
+      }
       const pdf = await receipt.webContents.printToPDF({pageSize:{width:width/25.4,height:bounds.height/96+1/25.4},margins:{top:0,bottom:0,left:0,right:0}});
       assert.equal((pdf.toString('latin1').match(/\/Type \/Page\b/g)||[]).length,1);
     }

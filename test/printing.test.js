@@ -10,19 +10,22 @@ const sample = Buffer.from('\x1b@\x1bt\x03\x1ba\x01\x1b!\x30PEDIDO 123\n\x1b!\0\
 function setup(t, behavior) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'md-print-test-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const jobs = [], raw = [], windows = [];
+  const jobs = [], raw = [], windows = [], rasters = [];
   let printers = [{ name: 'OneNote (Desktop)', isDefault: true }, { name: 'EPSON TM-T20', isDefault: false }];
   class Window {
     constructor(options) {
       this.options = options; this.destroyed = false; windows.push(this);
       this.webContents = { debugger: {attach(){}, isAttached:()=>true, detach(){}, sendCommand:async cmd=>cmd==='DOM.getDocument'?{root:{nodeId:1}}:cmd==='DOM.querySelector'?{nodeId:2}:{model:{height:320}}}, print: (options, callback) => { jobs.push(options); if (behavior) behavior(callback); else callback(true); } };
     }
-    async loadURL(url) { this.html = decodeURIComponent(url.split(',').slice(1).join(',')); }
+    async loadURL(url) { this.webContents.html = this.html = decodeURIComponent(url.split(',').slice(1).join(',')); }
     isDestroyed() { return this.destroyed; }
     destroy() { this.destroyed = true; }
   }
-  const options = { app: { getPath: () => dir }, BrowserWindow: Window, rawPrint: async (...args) => raw.push(args), getContents: () => ({ getPrintersAsync: async () => printers }) };
-  return { service: createPrintingService(options), options, jobs, raw, windows, setPrinters: value => { printers = value; } };
+  const options = { app: { getPath: () => dir }, BrowserWindow: Window, rasterize: async (contents,width,cut) => {
+    rasters.push({html:contents.html,width,cut});
+    return Buffer.from([29,118,48,0,1,0,1,0,128]);
+  }, rawPrint: async (...args) => raw.push(args), getContents: () => ({ getPrintersAsync: async () => printers }) };
+  return { service: createPrintingService(options), options, jobs, raw, windows, rasters, setPrinters: value => { printers = value; } };
 }
 
 test('receipt preserves amounts and formatting and escapes HTML', () => {
@@ -507,7 +510,7 @@ test('mixed ticket retains only assigned items and modifiers at each station, wi
   const ctx={restaurantSlug:'maria-massas',orderId:123,itemSpans};
   await f.service.print(Buffer.from(bytes+'Pagamento\nTotal: R$ 45,00\n'),null,ctx);
   assert.deepEqual(f.raw.map(job=>job[1]),['PIZZARIA','COZINHA','BAR']);
-  const [pizza,kitchen,bar]=f.raw.map(job=>visibleRows(job[0]).join('\n'));
+  const [pizza,kitchen,bar]=f.rasters.map(job=>job.html);
   assert.match(pizza,/SETOR: PIZZARIA/);assert.match(pizza,/DELIVERY/);assert.match(pizza,/R\$ 9,00/);
   assert.equal(pizza.split('Pizza especial').length,2);assert.doesNotMatch(pizza,/Nome:|Tipo: Pedido balcao/);
   assert.match(pizza,/sem cebola/);assert.doesNotMatch(pizza,/Prato|Sobremesa|Suco|Entrada|gelo|45,00/);
@@ -526,10 +529,10 @@ test('mixed ticket retains only assigned items and modifiers at each station, wi
   await f.service.save({...saved,routingUpdate:{slug:'maria-massas',rules:updated}});
   const reopened=createPrintingService(f.options);
   await reopened.print(Buffer.from(bytes+'Pagamento\nTotal: R$ 45,00\n'),null,ctx);
-  const [,,fullBar]=f.raw.slice(-3).map(job=>visibleRows(job[0]).join('\n'));
+  const [,,fullBar]=f.rasters.slice(-3).map(job=>job.html);
   assert.match(fullBar,/Entrega: Rua Um, 12/);assert.match(fullBar,/45,00/);
   assert.doesNotMatch(fullBar,/Pizza especial|Sobremesa/);
-  assert.doesNotMatch(f.raw.at(-2)[0].toString('ascii'),/Entrega: Rua Um|45,00/);
+  assert.doesNotMatch(f.rasters.at(-2).html,/Entrega: Rua Um|45,00/);
 });
 
 test('station tickets feed to the blade once; driver pages omit transport-only whitespace', () => {
@@ -572,7 +575,7 @@ test('filtered full cashier copy accompanies only selected channels alongside si
   for(const channel of ['ifood','delivery','mesa','balcao','retirada','food99',undefined]){
     const before=f.jobs.length;
     await service.print(bytes,null,{restaurantSlug:'loja',orderChannel:channel,itemSpans:spans});
-    const match=['ifood','delivery'].includes(channel);
+    const match=['ifood','delivery','retirada'].includes(channel);
     assert.equal(f.jobs.length-before,match?1:0);
     if(match){assert.equal(f.jobs.at(-1).deviceName,'Caixa');assert.match(f.windows.at(-1).html,/Rua Um/);assert.match(f.windows.at(-1).html,/Pizza/);assert.match(f.windows.at(-1).html,/Massa/);}
   }
@@ -588,7 +591,7 @@ test('table name has a centered bold line in both paper formats',()=>{
  }
 });
 
-test('Maria Massas existing station setup sends one full delivery to caixa and large pizza items to preparation',async t=>{
+test('Maria Massas existing station setup sends one full delivery to caixa and the standard receipt layout to preparation',async t=>{
   const f=setup(t);
   f.setPrinters(['PIZZARIA','CAIXA','BAR'].map(name=>({name})));
   const rules={products:{1:'PIZZARIA',2:'BAR'},categories:{},external:{},byName:{},receipts:{}};
@@ -599,15 +602,15 @@ test('Maria Massas existing station setup sends one full delivery to caixa and l
   const bytes=Buffer.from(prefix+pizza+soda+'--------------------------------\nPagamento\nForma de Pagamento: PIX\n--------------------------------\nTotal: R$ 77,00\n');
   const itemSpans=[{productId:1,name:'Pizza',start:prefix.length,end:prefix.length+pizza.length},{productId:2,name:'Refrigerante',start:prefix.length+pizza.length,end:prefix.length+pizza.length+soda.length}];
   const context={restaurantSlug:'maria-massas',itemSpans};
-  for (const orderChannel of ['delivery','ifood','mesa','balcao']) {
+  for (const orderChannel of ['delivery','retirada','ifood','mesa','balcao']) {
     const before=f.jobs.length;
     await f.service.print(bytes,null,{...context,orderChannel});
     assert.deepEqual(f.raw.slice(-2).map(job=>job[1]),['PIZZARIA','BAR']);
-    const raw=f.raw.at(-2)[0].toString('ascii');
-    assert.match(raw,/\x1b!8\x1bE\x01\x1bG\x01\(1\) Pizza/);
-    assert.doesNotMatch(raw,/Rua A|Refrigerante|77,00/);
-    assert.match(raw,/Sem cebola/);
-    if (['ifood','delivery'].includes(orderChannel)) {
+    const section=f.rasters.at(-2).html;
+    assert.match(section, /font-weight:900[^>]*>\(1\) Pizza/);
+    assert.doesNotMatch(section,/Rua A|Refrigerante|77,00/);
+    assert.match(section,/Sem cebola/);
+    if (['ifood','delivery','retirada'].includes(orderChannel)) {
       assert.equal(f.jobs.length,before+1); assert.equal(f.jobs.at(-1).deviceName,'CAIXA');
       const html=f.windows.at(-1).html;
       for(const value of ['Rua A, 123','Pizza Calabresa','Refrigerante','PIX','77,00']) assert.ok(html.includes(value));
@@ -619,11 +622,9 @@ test('Maria Massas existing station setup sends one full delivery to caixa and l
   await f.service.print(bytes,null,{...context,orderChannel:'delivery'});
   assert.equal(f.jobs.length,before);
   for (const width of [58,80]){
-    const raw=thermalReceipt(Buffer.from('Itens\n'+pizza),width,true,true).toString('ascii');
-    const lines=raw.match(/\x1b!8\x1bE\x01\x1bG\x01([^\x1b]+)/)[1].trimEnd().split('\n');
-    assert.ok(lines.every(line=>line.length<=(width===58?15:22)));
-    assert.equal(lines.join(' '),'(1) Pizza Calabresa grande 35cm (8 fatias) R$ 69,00');
-    assert.match(receiptDocument(Buffer.from('Itens\n'+pizza),width,true,true),/font-weight:900;font-size:19px/);
+    const bytes=Buffer.from('Itens\n'+pizza);
+    assert.equal(receiptDocument(bytes,width,true),receiptDocument(bytes,width));
+
   }
 });
 
@@ -664,12 +665,12 @@ test('channel controls deliver a single cashier copy and the chosen preparation 
   const service=createPrintingService(f.options);
   await service.print(bytes,null,{...ctx,orderChannel:'ifood'});
   assert.deepEqual(f.raw.map(job=>job[1]),['COZINHA']);
-  const full=f.raw[0][0].toString('ascii');
+  const full=f.rasters[0].html;
   for(const text of ['Pedido 748','Rua A, 90','Pizza','Massa','Suco','PIX','50,00']) assert.ok(full.includes(text),text);
   await service.print(bytes,null,{...ctx,orderChannel:'delivery'});
   assert.deepEqual(f.raw.slice(1).map(job=>job[1]),['PIZZARIA','COZINHA','BAR']);
   for(const [i,name] of ['Pizza','Massa','Suco'].entries()){
-    const ticket=f.raw[i+1][0].toString('ascii');
+    const ticket=f.rasters[i+1].html;
     assert.ok(ticket.includes('Pedido 748') && ticket.includes('Opcao '+name));
     for(const other of ['Pizza','Massa','Suco'].filter(n=>n!==name)) assert.ok(!ticket.includes('Opcao '+other));
     assert.doesNotMatch(ticket,/Rua A|PIX|50,00/);
@@ -677,9 +678,30 @@ test('channel controls deliver a single cashier copy and the chosen preparation 
   rules.channelReceipts.ifood.COZINHA='preparation';
   await service.save({...service.settings(),routingUpdate:{slug:'maria-massas',rules}});
   await service.print(bytes,null,{...ctx,orderChannel:'ifood'});
-  const prep=f.raw.at(-1)[0].toString('ascii');
+  const prep=f.rasters.at(-1).html;
   for(const name of ['Pedido 748','Pizza','Massa','Suco']) assert.ok(prep.includes(name));
   assert.doesNotMatch(prep,/Rua A|PIX|50,00/);
   assert.deepEqual(f.jobs.map(job=>job.deviceName),['CAIXA','CAIXA','CAIXA']);
-  for(const win of f.windows) for(const text of ['Rua A, 90','Pizza','Massa','Suco','PIX','50,00']) assert.ok(win.html.includes(text));
+  for(const win of f.windows.filter(w=>!f.rasters.some(r=>r.html===w.html))) for(const text of ['Rua A, 90','Pizza','Massa','Suco','PIX','50,00']) assert.ok(win.html.includes(text));
+});
+
+test('saved delivery destinations also receive pickup once, with per-printer pickup overrides', async t=>{
+  const f=setup(t);
+  f.setPrinters(['CAIXA','PIZZARIA','BAR'].map(name=>({name})));
+  const rules={products:{},categories:{},byName:{},external:{},fallback:'BAR',
+    cashierPrinter:'CAIXA',cashierChannels:['delivery'],channelReceipts:{delivery:{PIZZARIA:'whole',BAR:'off'}}};
+  const config={printerName:'PIZZARIA',width:80,mode:'auto',routingUpdate:{slug:'maria-massas',rules}};
+  await f.service.save(config);
+  const reopened=createPrintingService(f.options);
+  const bytes=Buffer.from('RETIRADA NO LOCAL\nPedido 110\nItens\n(1) Pizza Broto R$ 56,00\n  Opcao incluida: Nova York\n');
+  const print=channel=>reopened.print(bytes,null,{restaurantSlug:'maria-massas',orderChannel:channel,orderId:110});
+  for (const channel of ['retirada','delivery']) {
+    const result=await print(channel);
+    assert.deepEqual(result.printers,['PIZZARIA','CAIXA']);
+  }
+  rules.pickupCashier=false;
+  rules.channelReceipts.retirada={PIZZARIA:'off',BAR:'preparation'};
+  await f.service.save(config);
+  assert.deepEqual((await print('retirada')).printers,['BAR']);
+  assert.deepEqual((await print('delivery')).printers,['PIZZARIA','CAIXA']);
 });

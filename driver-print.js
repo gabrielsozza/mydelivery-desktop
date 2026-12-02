@@ -5,6 +5,7 @@ const { createHash } = require('crypto');
 const { orderWithoutInvoice, receiptDocument, thermalReceipt, kitchenReceipt, stationReceipt } = require('./receipt-document');
 
 const { routeItems, validateRoutes } = require('./station-routing');
+const { receiptRaster } = require('./receipt-raster');
 const { fiscalDocument } = require('./fiscal-document');
 
 const orderChannels = ['ifood', 'delivery', 'mesa', 'balcao', 'retirada', 'food99'];
@@ -39,7 +40,7 @@ async function measuredBox(contents, selector) {
   } finally { if (inspector.isAttached()) inspector.detach(); }
 }
 
-function createPrintingService({ app, BrowserWindow, rawPrint, getContents }) {
+function createPrintingService({ app, BrowserWindow, rawPrint, getContents, rasterize = receiptRaster }) {
   let queue = Promise.resolve();
   let pendingTest;
   const testHeightMm = 40;
@@ -137,19 +138,15 @@ function createPrintingService({ app, BrowserWindow, rawPrint, getContents }) {
     const testReceipt = context && context.testReceipt === true;
     if (config.station) bytes = stationReceipt(bytes, printer.name, config.receipt === 'full');
     else if (!testReceipt && !context?.report && (config.receipt === 'kitchen' || (!config.receipt && config.label === 'Cozinha' && !fullKitchen))) bytes = kitchenReceipt(bytes);
-    // The automatic path uses the same large, readable document layout as the
-    // browser. Native ESC/POS remains an explicit choice for devices whose
-    // driver cannot print a receipt document.
-    const largeKitchen = config.station && (printer.name.trim().toUpperCase() === 'PIZZARIA' || config.largePreparation);
-    const nativeStation = config.station && config.mode === 'auto';
-    if ((config.mode === 'raw' || nativeStation) && !isVirtual(printer.name)) {
-      await rawPrint(testReceipt ? testBytes : thermalReceipt(bytes, config.width, config.station, largeKitchen), printer.name);
+    const direct = !isVirtual(printer.name) && (config.mode === 'raw' || (config.station && config.mode === 'auto'));
+    if (direct && !config.routedOrder) {
+      await rawPrint(testReceipt ? testBytes : thermalReceipt(bytes, config.width), printer.name);
       return { ok: true, printerName: printer.name, via: 'raw' };
     }
     // OneNote uses the regular driver path, never the thermal RAW spooler.
     const html = testReceipt
       ? `<!doctype html><meta charset="utf-8"><title>Teste MyDelivery</title><style>@page{size:${config.width}mm ${testHeightMm}mm;margin:0}body{margin:4mm;text-align:center;font:12pt/1.4 Arial,sans-serif}</style><b>MyDelivery</b><br>Teste de impressão`
-      : receiptDocument(bytes, config.width, config.station, largeKitchen);
+      : receiptDocument(bytes, config.width, config.station);
     const testOptions = testReceipt ? {
       pageSize: { width: config.width * 1000, height: testHeightMm * 1000 },
       pageRanges: [{ from: 0, to: 0 }]
@@ -158,6 +155,13 @@ function createPrintingService({ app, BrowserWindow, rawPrint, getContents }) {
     try {
       try { await printWindow.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html)); }
       catch (_) { throw new Error('Não foi possível preparar o cupom para impressão.'); }
+      if (direct) {
+        // Keep one spool job and the configured cutter behavior for the entire receipt.
+        const cut = [Buffer.from([29,86,1]), Buffer.from([29,86,0]), Buffer.from([29,86,66,0])].some(tail => bytes.subarray(-tail.length).equals(tail));
+        const raster = await rasterize(printWindow.webContents, config.width, cut);
+        await rawPrint(raster, printer.name);
+        return { ok: true, printerName: printer.name, via: 'raw' };
+      }
       // A custom form can be centered on a larger sheet by Windows POS drivers.
       // Only routed stations with a content-sized profile opt into that form.
       if (config.station && !testReceipt) {
@@ -203,11 +207,16 @@ function createPrintingService({ app, BrowserWindow, rawPrint, getContents }) {
     const fiscalName = config.fiscal?.printerName;
     const channels = rules?.cashierChannels ?? config.fiscal?.channels;
     const cashierName = rules?.cashierPrinter ?? fiscalName;
-    const cashierCopy = cashierName && targetMode === 'all' && !context?.testReceipt && !context?.report
-      && channels?.includes(context?.orderChannel);
     const channel = context?.orderChannel;
-    const choices = targetMode === 'all' && channel && Object.hasOwn(rules?.channelReceipts || {}, channel)
-      ? rules.channelReceipts[channel] : null;
+    const pickup = channel === 'retirada';
+    const cashierEnabled = pickup && typeof rules?.pickupCashier === 'boolean'
+      ? rules.pickupCashier : channels?.includes(channel) || (pickup && channels?.includes('delivery'));
+    const cashierCopy = cashierName && targetMode === 'all' && !context?.testReceipt && !context?.report && cashierEnabled;
+    const byChannel = rules?.channelReceipts;
+    let choices = targetMode === 'all' && channel && Object.hasOwn(byChannel || {},channel) ? byChannel[channel] : null;
+    if (pickup && targetMode === 'all' && byChannel?.delivery) {
+      choices = {...byChannel.delivery,...choices};
+    }
     const independentCopies = !!(rules && (cashierCopy || choices));
     const failures = [];
     let routed;
@@ -234,7 +243,7 @@ function createPrintingService({ app, BrowserWindow, rawPrint, getContents }) {
         const full = choice ? choice === 'whole' : rules.receipts?.[printerName] === 'full';
         const device = configs.find(c => c.printerName === printerName);
         return {printerName, width:device?.width || 80, mode:device?.mode || 'auto',
-          label:printerName, largePreparation:choice === 'sector' || choice === 'preparation', receipt:full ? 'full' : 'kitchen', station:context.restaurantSlug === 'maria-massas', ticket:orderWithoutInvoice(ticket)};
+          label:printerName, routedOrder:true, receipt:full ? 'full' : 'kitchen', station:context.restaurantSlug === 'maria-massas', ticket:orderWithoutInvoice(ticket)};
       });
       context={...context,forceKitchenCompact:true};
     } else if (targetMode === 'kitchen') {
@@ -273,7 +282,7 @@ function createPrintingService({ app, BrowserWindow, rawPrint, getContents }) {
     for (const target of targets) addTarget(target);
     if (cashierCopy) {
       const device = [config,config.kitchen,...config.extras].find(p=>p?.printerName===cashierName);
-      addTarget({printerName:cashierName,label:'Caixa',receipt:'full',
+      addTarget({printerName:cashierName,label:'Caixa',receipt:'full',routedOrder:!!rules,
         width:cashierName === fiscalName ? config.fiscal.width : device?.width || 80,mode:device?.mode || 'auto',ticket:orderWithoutInvoice(bytes)}, true);
     }
     if (!orderTargets.length && failures.length) throw Error(failures.join(' '));

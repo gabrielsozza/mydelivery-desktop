@@ -29,9 +29,11 @@ const stationEditor=(()=>{
     const channel = $('order-source').value;
     const cashier = $('cashier-printer').value;
     const cashToggle = $('order-copies').querySelector('input[value="'+channel+'"]');
+    const pickup = channel === 'retirada';
     const overrides = rules.channelReceipts[channel] || {};
+    const inherited = pickup ? rules.channelReceipts.delivery || {} : {};
     const assigned = new Set([rules.fallback,...Object.values(rules.categories),...Object.values(rules.products),...Object.values(rules.external)].filter(Boolean));
-    const targets = new Set([...assigned,...Object.keys(overrides)]);
+    const targets = new Set([...assigned,...Object.keys(inherited),...Object.keys(overrides)]);
     function entry(name,options,value,change) {
       const field = el('select');
       field.setAttribute('aria-label',name+' · '+$('order-source').selectedOptions[0].text);
@@ -42,8 +44,20 @@ const stationEditor=(()=>{
       return field;
     }
     if (cashier) {
-      entry(norm(cashier)==='caixa'?'Caixa':'Caixa · '+cashier,[['whole','Pedido completo com endereço'],['off','Não imprimir']],cashToggle.checked?'whole':'off',
-        value=>{cashToggle.checked=value==='whole';});
+      const label=norm(cashier)==='caixa'?'Caixa':'Caixa · '+cashier;
+      const modes=[['whole','Pedido completo com endereço'],['off','Não imprimir']];
+      if (pickup) {
+        const delivery=$('order-copies').querySelector('input[value="delivery"]').checked;
+        modes.unshift(['inherit','Seguir delivery · '+(delivery?'pedido completo':'não imprimir')]);
+        const selected=typeof rules.pickupCashier==='boolean' ? (rules.pickupCashier?'whole':'off') : cashToggle.checked?'whole':'inherit';
+        entry(label,modes,selected,value=>{
+          if (value==='inherit') delete rules.pickupCashier;
+          else rules.pickupCashier=value==='whole';
+          cashToggle.checked=value==='whole';
+        });
+      } else {
+        entry(label,modes,cashToggle.checked?'whole':'off',value=>{cashToggle.checked=value==='whole';});
+      }
     }
     const options=[['sector','Somente itens deste setor'],['preparation','Todos os itens para preparo'],['whole','Pedido completo com endereço'],['off','Não imprimir']];
     function setChoice(name,value){
@@ -55,9 +69,15 @@ const stationEditor=(()=>{
       const legacy=rules.receipts[name]==='full'?'legacy':'sector';
       const choices=options.filter(([key])=>key!=='sector' || assigned.has(name));
       if (legacy==='legacy' && assigned.has(name)) choices.push(['legacy','Itens do setor com dados de entrega']);
-      const value=Object.hasOwn(overrides,name)?overrides[name]:legacy;
+      if (pickup) {
+        const inheritedMode=inherited[name] || legacy;
+        const inheritedLabel=choices.find(([key])=>key===inheritedMode)?.[1] || 'Não imprimir';
+        if (choices.at(-1)?.[0]==='legacy') choices.pop();
+        choices.unshift(['inherit','Seguir delivery · '+inheritedLabel]);
+      }
+      const value=Object.hasOwn(overrides,name)?overrides[name]:pickup?'inherit':legacy;
       entry(name,choices,value,newValue=>{
-        if (newValue==='legacy') delete rules.channelReceipts[channel]?.[name];
+        if (newValue==='legacy' || newValue==='inherit') delete rules.channelReceipts[channel]?.[name];
         else setChoice(name,newValue);
       });
     }
@@ -144,6 +164,7 @@ const stationEditor=(()=>{
       if (!result.ok || !result.catalog) throw Error(result.motivo || 'Abra o painel da loja para carregar o cardápio.');
       catalog=result.catalog;const saved=stored[catalog.slug];
       rules={channelReceipts:Object.fromEntries(Object.entries(saved?.channelReceipts || {}).map(([key,values])=>[key,Object.assign(Object.create(null),values)])),receipts:Object.assign(Object.create(null),saved?.receipts),categories:{...saved?.categories},products:{...saved?.products},external:{...saved?.external},fallback:saved?.fallback||''};
+      if (typeof saved?.pickupCashier === 'boolean') rules.pickupCashier=saved.pickupCashier;
       if (saved?.cashierPrinter !== undefined) rules.cashierPrinter = saved.cashierPrinter;
       if (Array.isArray(saved?.cashierChannels)) rules.cashierChannels = [...saved.cashierChannels];
       loaded=true;$('station-on').checked=!!saved;$('station-on').disabled=false;
