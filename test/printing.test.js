@@ -587,3 +587,59 @@ test('table name has a centered bold line in both paper formats',()=>{
    assert.match(raw.toString('ascii'),/\x1ba\x01[^\n]*Mesa 1/);
  }
 });
+
+test('Maria Massas existing station setup sends one full delivery to caixa and large pizza items to preparation',async t=>{
+  const f=setup(t);
+  f.setPrinters(['PIZZARIA','CAIXA','BAR'].map(name=>({name})));
+  const rules={products:{1:'PIZZARIA',2:'BAR'},categories:{},external:{},byName:{},receipts:{}};
+  await f.service.save({printerName:'PIZZARIA',width:80,mode:'auto',fiscal:{printerName:'CAIXA',width:80},routingUpdate:{slug:'maria-massas',rules}});
+  const prefix='DELIVERY\nPedido 100\niFood #5074\nCliente\nNome: Cliente teste\nEntrega: Rua A, 123\n--------------------------------\nItens\n';
+  const pizza='(1) Pizza Calabresa grande 35cm (8 fatias)\n                 R$ 69,00\n  + Sem cebola\n';
+  const soda='(1) Refrigerante R$ 8,00\n';
+  const bytes=Buffer.from(prefix+pizza+soda+'--------------------------------\nPagamento\nForma de Pagamento: PIX\n--------------------------------\nTotal: R$ 77,00\n');
+  const itemSpans=[{productId:1,name:'Pizza',start:prefix.length,end:prefix.length+pizza.length},{productId:2,name:'Refrigerante',start:prefix.length+pizza.length,end:prefix.length+pizza.length+soda.length}];
+  const context={restaurantSlug:'maria-massas',itemSpans};
+  for (const orderChannel of ['delivery','ifood','mesa','balcao']) {
+    const before=f.jobs.length;
+    await f.service.print(bytes,null,{...context,orderChannel});
+    assert.deepEqual(f.raw.slice(-2).map(job=>job[1]),['PIZZARIA','BAR']);
+    const raw=f.raw.at(-2)[0].toString('ascii');
+    assert.match(raw,/\x1b!8\x1bE\x01\x1bG\x01\(1\) Pizza/);
+    assert.doesNotMatch(raw,/Rua A|Refrigerante|77,00/);
+    assert.match(raw,/Sem cebola/);
+    if (['ifood','delivery'].includes(orderChannel)) {
+      assert.equal(f.jobs.length,before+1); assert.equal(f.jobs.at(-1).deviceName,'CAIXA');
+      const html=f.windows.at(-1).html;
+      for(const value of ['Rua A, 123','Pizza Calabresa','Refrigerante','PIX','77,00']) assert.ok(html.includes(value));
+    } else assert.equal(f.jobs.length,before);
+  }
+  await f.service.save({...f.service.settings(),routingUpdate:{slug:'maria-massas',rules:{...rules,cashierChannels:[]}}});
+  assert.deepEqual(createPrintingService(f.options).settings().routes['maria-massas'].cashierChannels,[]);
+  const before=f.jobs.length;
+  await f.service.print(bytes,null,{...context,orderChannel:'delivery'});
+  assert.equal(f.jobs.length,before);
+  for (const width of [58,80]){
+    const raw=thermalReceipt(Buffer.from('Itens\n'+pizza),width,true,true).toString('ascii');
+    const lines=raw.match(/\x1b!8\x1bE\x01\x1bG\x01([^\x1b]+)/)[1].trimEnd().split('\n');
+    assert.ok(lines.every(line=>line.length<=(width===58?15:22)));
+    assert.equal(lines.join(' '),'(1) Pizza Calabresa grande 35cm (8 fatias) R$ 69,00');
+    assert.match(receiptDocument(Buffer.from('Itens\n'+pizza),width,true,true),/font-weight:900;font-size:19px/);
+  }
+});
+
+test('cashier prints even with no fiscal printer and a missing iFood item rule; retry only prints preparation',async t=>{
+  const f=setup(t);
+  f.setPrinters(['PIZZARIA','CAIXA'].map(name=>({name})));
+  const rules={categories:{},products:{1:'PIZZARIA'},external:{},byName:{},receipts:{}};
+  await f.service.save({printerName:'PIZZARIA',width:80,mode:'raw',routingUpdate:{slug:'maria-massas',rules}});
+  const prefix='Cliente\nEntrega: Rua A\n--------------------------------\nItens\n';
+  const bytes=Buffer.from(prefix+'(1) Pizza nova R$ 69,00\n');
+  const context={restaurantSlug:'maria-massas',orderChannel:'ifood',orderId:100,itemSpans:[{name:'Pizza nova',start:prefix.length,end:bytes.length}]};
+  await assert.rejects(f.service.print(bytes,null,context),/Pizza nova/);
+  assert.deepEqual(f.jobs.map(j=>j.deviceName),['CAIXA']);
+  assert.equal(f.service.settings().fiscal,null);
+  await f.service.save({...f.service.settings(),routingUpdate:{slug:'maria-massas',rules:{...rules,external:{'pizza nova':'PIZZARIA'}}}});
+  await createPrintingService(f.options).print(bytes,null,context);
+  assert.deepEqual(f.raw.map(j=>j[1]),['PIZZARIA']);
+  assert.equal(f.jobs.length,1);
+});

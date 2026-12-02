@@ -23,7 +23,11 @@ function showSetup() {
   document.querySelector('#second-printer').hidden = setupKind.value === 'single';
   document.querySelector('#extra-devices').hidden = !sectors;
   document.querySelector('.sectors').hidden = !sectors;
-  channels.hidden = !fiscalSelect.value;
+  const routed = sectors && document.querySelector('#station-on').checked;
+  document.querySelector('#routed-cashier').hidden = !routed;
+  document.querySelector('#shared-cashier').hidden = routed;
+  document.querySelector('#shared-destination').textContent = fiscalSelect.value ? 'Impressora: ' + fiscalSelect.value : 'Escolha abaixo a impressora do caixa e da NFC-e.';
+  channels.hidden = !(routed ? document.querySelector('#cashier-printer').value : fiscalSelect.value);
   document.body.classList.toggle('routing-on',sectors && document.querySelector('#station-on').checked);
 }
 setupKind.onchange = () => {
@@ -34,7 +38,9 @@ setupKind.onchange = () => {
   showSetup();
 };
 fiscalSelect.addEventListener('change',showSetup);
-let automaticPrinter = '';
+document.querySelector('#station-on').addEventListener('change',showSetup);
+document.querySelector('#cashier-printer').addEventListener('change',showSetup);
+let automaticPrinter = '', savedDeviceChannels = [];
 function message(text, error = false) { status.textContent = text; status.className = error ? 'error' : 'success'; }
 function busy(value) { document.querySelectorAll('button').forEach(button => { button.disabled = value; }); }
 function explain() {
@@ -83,6 +89,7 @@ async function load() {
     fiscal.replaceChildren(new Option('Desativada', ''));
     for (const p of printers) fiscal.add(new Option(p.displayName || p.name, p.name));
     const savedFiscal = result.settings.fiscal;
+    savedDeviceChannels = savedFiscal?.channels || [];
     if (savedFiscal && !printers.some(p => p.name === savedFiscal.printerName)) fiscal.add(new Option(savedFiscal.printerName+' (não encontrada)', savedFiscal.printerName));
     fiscal.value=savedFiscal?.printerName || '';
     document.querySelector('#fiscal-width').value=String(savedFiscal?.width || 80);
@@ -91,9 +98,14 @@ async function load() {
     testDestination.replaceChildren(...printers.map(p=>new Option(p.displayName||p.name,p.name)));
     testDestination.value=printer.value || automaticPrinter;
     await stationEditor.load(printers,result.settings);
+    const cashier = document.querySelector('#cashier-printer');
+    const cashierName = stationEditor.cashier() ?? savedFiscal?.printerName ?? '';
+    cashier.replaceChildren(new Option('Desativada',''),...printers.map(p=>new Option(p.displayName || p.name,p.name)));
+    if (cashierName && !printers.some(p=>p.name===cashierName)) cashier.add(new Option(cashierName + ' (não encontrada)',cashierName));
+    cashier.value = cashierName;
     setupKind.value = document.querySelector('#station-on').checked || extras.length ? 'sectors' : kitchen.value ? 'pair' : 'single';
     setupKind.disabled=false;
-    channels.querySelectorAll('input').forEach(box=>box.checked=!!savedFiscal?.channels?.includes(box.value));
+    channels.querySelectorAll('input').forEach(box=>box.checked=!!(stationEditor.channels() ?? savedFiscal?.channels)?.includes(box.value));
     showSetup();
     printer.disabled = false; explain();
     message(printers.length ? '' : 'Nenhuma impressora encontrada. Instale o driver e clique em Atualizar lista.', !printers.length);
@@ -103,7 +115,15 @@ async function load() {
 async function save(test) {
   busy(true); message(test ? 'Enviando teste…' : 'Salvando…');
   try {
-    const saved = await api.configurarImpressora('save', { mainReceipt:document.querySelector('#main-receipt').value, routingUpdate:stationEditor.update(setupKind.value === 'sectors'), printerName: printer.value, width: Number(width.value), mode: mode.value, fiscal: document.querySelector('#fiscal').value ? {printerName:fiscalSelect.value,channels:Array.from(channels.querySelectorAll('input:checked'),b=>b.value),width:Number(document.querySelector('#fiscal-width').value)} : null, extras: setupKind.value === 'sectors' ? extras : [], kitchen: setupKind.value !== 'single' && kitchen.value ? { printerName: kitchen.value, width: Number(kitchenWidth.value), mode: kitchenMode.value, receipt:document.querySelector('#kitchen-receipt').value } : null });
+    const routingUpdate = stationEditor.update(setupKind.value === 'sectors');
+    const selectedChannels = Array.from(channels.querySelectorAll('input:checked'), box=>box.value);
+    let deviceChannels = selectedChannels;
+    if (routingUpdate?.rules) {
+      routingUpdate.rules.cashierPrinter = document.querySelector('#cashier-printer').value;
+      routingUpdate.rules.cashierChannels = selectedChannels;
+      deviceChannels = savedDeviceChannels;
+    }
+    const saved = await api.configurarImpressora('save', { mainReceipt:document.querySelector('#main-receipt').value, routingUpdate, printerName: printer.value, width: Number(width.value), mode: mode.value, fiscal: document.querySelector('#fiscal').value ? {printerName:fiscalSelect.value,channels:deviceChannels,width:Number(document.querySelector('#fiscal-width').value)} : null, extras: setupKind.value === 'sectors' ? extras : [], kitchen: setupKind.value !== 'single' && kitchen.value ? { printerName: kitchen.value, width: Number(kitchenWidth.value), mode: kitchenMode.value, receipt:document.querySelector('#kitchen-receipt').value } : null });
     if (!saved.ok) throw new Error(saved.motivo);
     if (test) {
       const result = await api.configurarImpressora('test',{name:document.querySelector('#test-dest').value,direct:document.querySelector('#test-direct').checked});

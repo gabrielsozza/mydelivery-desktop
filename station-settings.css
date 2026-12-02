@@ -42,3 +42,13 @@
 .channel-grid input{width:17px;height:17px;accent-color:#cc5300}
 #extra-devices,.paper-test{padding:12px 0}
 .actions{background:white;position:sticky;bottom:0;padding:12px 0;border-top:1px solid #e7e2dc}
+
+.cashier-card {border:1px solid #e8c9ad;border-radius:12px;padding:18px;background:#fffbf7;margin:0 0 20px}
+.cashier-card h2 {font-size:19px;margin:0 0 14px}
+.cashier-card details {margin:14px 0 0}
+.cashier-card details summary {margin:0}
+.cashier-card details label {margin-top:12px}
+.cashier-card #order-copies {background:white;margin:0}
+.cashier-card .channel-grid {grid-template-columns:repeat(2,minmax(0,1fr))}
+.cashier-card .channel-grid label {border:1px solid #e6dfd9;padding:9px;cursor:pointer}
+.cashier-card .channel-grid label:has(:checked) {color:#813600;background:#fff0e1;border-color:#efaa72}

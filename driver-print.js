@@ -51,6 +51,12 @@ function createPrintingService({ app, BrowserWindow, rawPrint, getContents }) {
       ? { printerName: saved.fiscal.printerName, width: saved.fiscal.width === 58 ? 58 : 80, since: saved.fiscal.since, ...(saved.fiscal.channels?.length ? {channels:fiscalChannels(saved.fiscal.channels)} : {}) } : null;
     const routes = saved.routes || {};
     const maria = routes['maria-massas'];
+    if (maria && maria.cashierPrinter === undefined) {
+      maria.cashierPrinter = fiscal?.printerName?.trim().toUpperCase() === 'CAIXA' ? fiscal.printerName : 'CAIXA';
+    }
+    if (maria && !Array.isArray(maria.cashierChannels)) {
+      maria.cashierChannels = fiscalChannels([...(fiscal?.channels || []), 'ifood', 'delivery']);
+    }
     if (maria && !maria.receipts) {
       const targets = [maria.fallback, ...Object.values(maria.categories), ...Object.values(maria.products), ...Object.values(maria.external)];
       maria.receipts = Object.fromEntries(targets.filter(name => name?.trim().toUpperCase() === 'COZINHA').map(name => [name, 'full']));
@@ -88,7 +94,11 @@ function createPrintingService({ app, BrowserWindow, rawPrint, getContents }) {
     if (value.routingUpdate) {
       const {slug, rules} = value.routingUpdate;
       if (!/^[a-z0-9_-]{1,200}$/i.test(slug)) throw Error('Loja inválida.');
-      if (rules) routes[slug] = rules;
+      if (rules) {
+        if (rules.cashierPrinter) selectPrinter(await list(), rules.cashierPrinter);
+        if (rules.cashierChannels) rules.cashierChannels = fiscalChannels(rules.cashierChannels);
+        routes[slug] = rules;
+      }
       else delete routes[slug];
     }
     const previous = settings().fiscal;
@@ -125,15 +135,16 @@ function createPrintingService({ app, BrowserWindow, rawPrint, getContents }) {
     // The automatic path uses the same large, readable document layout as the
     // browser. Native ESC/POS remains an explicit choice for devices whose
     // driver cannot print a receipt document.
+    const largeKitchen = config.station && printer.name.trim().toUpperCase() === 'PIZZARIA';
     const nativeStation = config.station && config.mode === 'auto';
     if ((config.mode === 'raw' || nativeStation) && !isVirtual(printer.name)) {
-      await rawPrint(testReceipt ? testBytes : thermalReceipt(bytes, config.width, config.station), printer.name);
+      await rawPrint(testReceipt ? testBytes : thermalReceipt(bytes, config.width, config.station, largeKitchen), printer.name);
       return { ok: true, printerName: printer.name, via: 'raw' };
     }
     // OneNote uses the regular driver path, never the thermal RAW spooler.
     const html = testReceipt
       ? `<!doctype html><meta charset="utf-8"><title>Teste MyDelivery</title><style>@page{size:${config.width}mm ${testHeightMm}mm;margin:0}body{margin:4mm;text-align:center;font:12pt/1.4 Arial,sans-serif}</style><b>MyDelivery</b><br>Teste de impressão`
-      : receiptDocument(bytes, config.width, config.station);
+      : receiptDocument(bytes, config.width, config.station, largeKitchen);
     const testOptions = testReceipt ? {
       pageSize: { width: config.width * 1000, height: testHeightMm * 1000 },
       pageRanges: [{ from: 0, to: 0 }]
@@ -183,10 +194,24 @@ function createPrintingService({ app, BrowserWindow, rawPrint, getContents }) {
         throw Error('A impressora principal está reservada. Escolha uma impressora de relatórios no campo principal para imprimir o fechamento.');
       context={...context,target:'cashier'};
     }
-    const routed = rules && !context?.testReceipt && context?.target !== 'cashier' && !context?.report
-      ? routeItems(bytes, context?.itemSpans, rules) : null;
+    const targetMode = context?.target || 'all';
+    const fiscalName = config.fiscal?.printerName;
+    const channels = rules?.cashierChannels ?? config.fiscal?.channels;
+    const cashierName = rules?.cashierPrinter ?? fiscalName;
+    const cashierCopy = cashierName && targetMode === 'all' && !context?.testReceipt && !context?.report
+      && channels?.includes(context?.orderChannel);
+    const separateCashier = !!(rules && cashierCopy);
+    const failures = [];
+    let routed;
+    if (rules && !context?.testReceipt && targetMode !== 'cashier' && !context?.report) {
+      try { routed = routeItems(bytes, context?.itemSpans, rules); }
+      catch (error) {
+        if (!separateCashier) throw error;
+        failures.push(error.message);
+        routed = new Map();
+      }
+    }
     if (!routed && config.fiscal && !context?.testReceipt) bytes = orderWithoutInvoice(bytes);
-    const targetMode = context && context.target || 'all';
     let targets;
     if (routed) {
       const configs = [config, config.kitchen, ...config.extras].filter(Boolean);
@@ -216,37 +241,45 @@ function createPrintingService({ app, BrowserWindow, rawPrint, getContents }) {
     if (config.fiscal && explicitName === config.fiscal.printerName && targetMode === 'all') {
       return send(bytes, null, context);
     }
-    const fiscalName = config.fiscal?.printerName;
-    const fiscalCopy = fiscalName && targetMode === 'all' && !context?.testReceipt && !context?.report
-      && config.fiscal.channels?.includes(context?.orderChannel);
-    const eligible = targets.filter(t => !config.fiscal || t.printerName !== config.fiscal.printerName);
-    const resolved = eligible.map(target => ({ ...target, printer: selectPrinter(printers, target.printerName) }));
-    const orderTargets = resolved.filter(target => target.printer.name !== fiscalName);
-    if (fiscalCopy) {
-      const device = [config,config.kitchen,...config.extras].find(p=>p?.printerName===fiscalName);
-      orderTargets.push({printer:selectPrinter(printers,fiscalName),label:'Caixa',receipt:'full',
-        width:config.fiscal.width,mode:device?.mode || 'auto',ticket:orderWithoutInvoice(bytes)});
+    const orderTargets = [];
+    function addTarget(target, isCashierCopy = false) {
+      try {
+        if (!isCashierCopy && target.printerName && target.printerName === fiscalName) return;
+        const printer = selectPrinter(printers,target.printerName);
+        if (!isCashierCopy && (printer.name === fiscalName || (cashierCopy && printer.name === cashierName))) return;
+        orderTargets.push({...target,printer});
+      }
+      catch (error) {
+        if (!separateCashier) throw error;
+        failures.push(target.printerName + ': ' + error.message);
+      }
     }
-    if (!orderTargets.length && config.fiscal?.channels?.length && targetMode === 'all' && !context?.report)
+    for (const target of targets) addTarget(target);
+    if (cashierCopy) {
+      const device = [config,config.kitchen,...config.extras].find(p=>p?.printerName===cashierName);
+      addTarget({printerName:cashierName,label:'Caixa',receipt:'full',
+        width:cashierName === fiscalName ? config.fiscal.width : device?.width || 80,mode:device?.mode || 'auto',ticket:orderWithoutInvoice(bytes)}, true);
+    }
+    if (!orderTargets.length && failures.length) throw Error(failures.join(' '));
+    if (!orderTargets.length && channels?.length && targetMode === 'all' && !context?.report)
       return {ok:true,ignorado:true};
 
     if (!orderTargets.length) throw Error('Esta impressora está reservada para NFC-e. Confira o destino dos pedidos em Configurar impressora.');
     const unique = orderTargets.filter((target, i) => orderTargets.findIndex(t => t.printer.name === target.printer.name) === i);
-    if (unique.length === 1) return sendOne(unique[0].ticket || bytes, unique[0], unique[0].printer, context);
+    if (unique.length === 1 && !separateCashier) return sendOne(unique[0].ticket || bytes, unique[0], unique[0].printer, context);
     // Rendering timestamps change on automatic retries. Normalize only exact
     // generated timestamp/ETA spans, leaving all order and fiscal content intact.
     const stable = receiptDocument(bytes).replace(/>(\d{2}\/\d{2}\/\d{4}),? \d{2}:\d{2}(?::\d{2})?<\/span>/g, '>$1 TIMESTAMP</span>')
       .replace(/>Entrega prevista: \d{2}:\d{2} - \d{2}:\d{2}<\/span>/g, '>ETA</span>');
     const key = createHash('sha256').update(stable)
       .update(context && context.restaurantSlug === 'talentos-pizzas' && context.forceKitchenCompact !== true ? 'talentos-pizzas:full-kitchen' : '')
-      .update(context?.restaurantSlug || '').update(String(context?.orderId || '')).update(routed ? JSON.stringify([rules.fallback,rules.categories,rules.products,rules.external]) : '')
-      .update(targetMode).update(JSON.stringify(unique.map(t => t.printer.name).sort())).digest('hex');
+      .update(context?.restaurantSlug || '').update(String(context?.orderId || '')).update(routed && !separateCashier ? JSON.stringify([rules.fallback,rules.categories,rules.products,rules.external]) : '')
+      .update(targetMode).update(separateCashier ? 'caixa:' + cashierName : JSON.stringify(unique.map(t => t.printer.name).sort())).digest('hex');
     const now = Date.now(), progress = readProgress();
     for (const [id, entry] of Object.entries(progress)) if (!entry || now - entry.at > 7 * 86400000) delete progress[id];
     const entry = progress[key] || { at: now, sent: [] };
     // Check persistence before any physical side effect.
     writeProgress(progress);
-    const failures = [];
     for (const target of unique) {
       if (entry.sent.includes(target.printer.name)) continue;
       try { await sendOne(target.ticket || bytes, target, target.printer, context); }

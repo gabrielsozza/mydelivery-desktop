@@ -104,7 +104,32 @@ function stationReceipt(input, printerName, full = false) {
 function isHeading(text) {
   return /^(?:Cliente|Itens|Pagamento|Observacoes|PARA ENTREGA|DELIVERY|RETIRADA NO LOCAL|PEDIDO BALCAO|Pedido\s+#?\d+)$/i.test(text.trim());
 }
-function layoutReceipt(input, width = 80, forDriver = false) {
+// Font A at double width fits 15 or 22 characters inside the configured
+// printable area. Break at words before sending the line to the thermal head.
+function largeKitchenLine(text, width, mainItem) {
+  const columns = width === 58 ? 30 : 44;
+  const limit = mainItem ? Math.floor(columns / 2) : columns;
+  const amount = text.match(/\s+(\(?R\$\s*-?[\d.,]+\)?)\s*$/);
+  const words = (amount ? text.slice(0, amount.index) : text).trim().split(/\s+/);
+  if (amount) words.push(amount[1]);
+  const lines = [];
+  let current = '';
+  for (let word of words) {
+    if (current && current.length + 1 + word.length > limit) {
+      lines.push(current);
+      current = '';
+    }
+    while (word.length > limit) {
+      lines.push(word.slice(0, limit));
+      word = word.slice(limit);
+    }
+    current += (current ? ' ' : '') + word;
+  }
+  if (current) lines.push(current);
+  return Buffer.from('\x1ba\0\x1b!' + (mainItem ? '\x30' : '\x10') +
+    '\x1bE\x01' + lines.join('\n') + '\n\x1b!\0\x1bE\0', 'ascii');
+}
+function layoutReceipt(input, width = 80, forDriver = false, largeKitchen = false) {
   const lines = receiptLines(input);
   const columns = width === 58 ? 30 : 44, compactColumns = width === 58 ? 40 : 58;
   // Leave a dedicated right gutter for amounts: some thermal drivers clip
@@ -114,8 +139,21 @@ function layoutReceipt(input, width = 80, forDriver = false) {
   function row(text, compact, bold) {
     return Buffer.from('\x1ba\0\x1b!' + (compact ? '\x01' : '\0') + '\x1bE' + (bold ? '\x01' : '\0') + text + '\x1b!\0\x1bE\0\n','ascii');
   }
+  let inItems = false;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
+    if (largeKitchen && !line.image) {
+      const text = line.text.trim();
+      const mainItem = /^(?:\(\d+(?:[.,]\d+)?\)\s|\d+(?:[.,]\d+)?x\s)/i.test(text);
+      if (mainItem || text === 'Itens') inItems = true;
+      else if (/^(?:[-=]{8,}|Pagamento$|Cliente$|Subtotal:|Total:|Powered By:)/.test(text)) inItems = false;
+      if (inItems && text && text !== 'Itens') {
+        let value = text;
+        if (mainItem && /^\s*R\$\s*[\d.,]+\s*$/.test(lines[i+1]?.text || '')) value += ' ' + lines[++i].text.trim();
+        out.push(largeKitchenLine(value,width,mainItem));
+        continue;
+      }
+    }
     if (!line.image && /^Mesa:\s*\S/i.test(line.text)) {
       const name = line.text.replace(/^Mesa:\s*/i,'').trim();
       const title = /^Mesa\b/i.test(name) ? name : 'Mesa ' + name;
@@ -198,7 +236,7 @@ function layoutReceipt(input, width = 80, forDriver = false) {
 
 // Converts the ESC/POS subset emitted by MyDelivery into an inert document for
 // the OS driver. Keep the same receipt content, including fiscal raster QR codes.
-function receiptDocument(input, width = 80, station = false) {
+function receiptDocument(input, width = 80, station = false, largeKitchen = false) {
   const bytes = layoutReceipt(input, width, true);
   if (!bytes.length || bytes.length > 2 * 1024 * 1024) throw new Error('Cupom vazio ou grande demais.');
   width = width === 58 ? 58 : 80;
@@ -263,6 +301,11 @@ function receiptDocument(input, width = 80, station = false) {
       stacked = fit < (width === 58 ? 11.5 : 13.5);
       line = line.replace(/font-size:[\d.]+px/g, 'font-size:' + (stacked ? desired : fit).toFixed(2) + 'px');
     }
+    if (largeKitchen && preparationRow) {
+      stacked = !!item;
+      line = line.replace(/font-size:[\d.]+px/g, 'font-size:' + (mainItem ? 19 : 16) + 'px')
+        .replace(/font-weight:\d+/g, 'font-weight:900');
+    }
     if (scale < 1) line = line.replace(/font-size:([\d.]+)px/g, (_, px) => 'font-size:' + (Number(px) * scale).toFixed(3) + 'px');
     output += /^[-=]{8,}$/.test(plain)
       ? `<div class="separator" style="border-top-style:${plain[0] === '=' ? 'double' : 'dashed'}"></div>`
@@ -316,12 +359,12 @@ function receiptDocument(input, width = 80, station = false) {
 // Native thermal fonts have discrete sizes. Keep their column width and use
 // emphasis for body text plus double-strike for headings, rather than doubling
 // every character. Raster data (including fiscal QR) must remain byte-identical.
-function thermalReceipt(input, width = 80, station = false) {
-  let bytes = layoutReceipt(input, width);
+function thermalReceipt(input, width = 80, station = false, largeKitchen = false) {
+  let bytes = layoutReceipt(input, width, false, largeKitchen);
   // Addresses are ordinary printer text, just like name and phone. Native text
   // also wraps at the physical head width, unlike a wide raster that gets cut.
   bytes = Buffer.concat(receiptLines(bytes).map(line => {
-    if (line.image || !/^(?:Entrega|End|Endereco|Nome|Telefone|Fone|Obs|Observacao|Referencia|Forma de Pagamento):/i.test(line.text)) return line.raw;
+    if (line.image || (largeKitchen && line.raw.includes(Buffer.from([27,33,16]))) || !/^(?:Entrega|End|Endereco|Nome|Telefone|Fone|Obs|Observacao|Referencia|Forma de Pagamento):/i.test(line.text)) return line.raw;
     const columns = width === 58 ? 30 : 44, rows = [];
     let rest = line.text.trim();
     while (rest.length > columns) {

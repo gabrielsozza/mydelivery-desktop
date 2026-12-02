@@ -94,13 +94,16 @@ const stationEditor=(()=>{
       else if (importedKitchen.some(n=>norm(n)===key)) rules.external[key]=byName('cozinha');
       else if (importedBar.some(n=>norm(n)===key)) rules.external[key]=byName('bar');
     }
-    rules.receipts[byName('cozinha')] ??= 'full';
-    $('fiscal').value=byName('caixa');$('printer').value=byName('pizzaria');$('printer').dispatchEvent(new Event('change'));
+    rules.cashierPrinter = byName('caixa');
+    $('cashier-printer').value=rules.cashierPrinter;
+    rules.cashierChannels = [...new Set([...document.querySelectorAll('#order-copies input:checked')].map(box=>box.value).concat(['ifood','delivery']))];
+    document.querySelectorAll('#order-copies input').forEach(box=>box.checked=rules.cashierChannels.includes(box.value));
+    $('fiscal').value=byName('caixa');$('fiscal').dispatchEvent(new Event('change'));$('printer').value=byName('pizzaria');$('printer').dispatchEvent(new Event('change'));
     render();$('station-info').textContent='Distribuição preenchida. Confira os produtos e clique em Salvar.';
   }
   async function load(printers,settings){
     const current=++generation;
-    devices=printers;stored=settings.routes||{};loaded=false;catalog=null;$('station-on').disabled=true;
+    rules=null;devices=printers;stored=settings.routes||{};loaded=false;catalog=null;$('station-on').disabled=true;
     $('station-fields').hidden=true;$('station-info').textContent='Carregando o cardápio…';
     try {
       const result=await window.myDeliveryDesktop.configurarImpressora('catalog');
@@ -108,6 +111,8 @@ const stationEditor=(()=>{
       if (!result.ok || !result.catalog) throw Error(result.motivo || 'Abra o painel da loja para carregar o cardápio.');
       catalog=result.catalog;const saved=stored[catalog.slug];
       rules={receipts:Object.assign(Object.create(null),saved?.receipts),categories:{...saved?.categories},products:{...saved?.products},external:{...saved?.external},fallback:saved?.fallback||''};
+      if (saved?.cashierPrinter !== undefined) rules.cashierPrinter = saved.cashierPrinter;
+      if (Array.isArray(saved?.cashierChannels)) rules.cashierChannels = [...saved.cashierChannels];
       loaded=true;$('station-on').checked=!!saved;$('station-on').disabled=false;
       $('station-info').textContent='Cada item segue primeiro a escolha do produto e depois a da categoria.';
       render();
@@ -121,5 +126,5 @@ const stationEditor=(()=>{
     if (!catalog.avulsos.some(n=>norm(n)===norm(name))) catalog.avulsos.push(name);
     $('station-search').value=name;field.value='';render();
   };
-  return {load,update:(active=true)=>loaded?{slug:catalog.slug,rules:active && $('station-on').checked?rules:null}:null};
+  return {load,channels:()=>rules?.cashierChannels,cashier:()=>rules?.cashierPrinter,update:(active=true)=>loaded?{slug:catalog.slug,rules:active && $('station-on').checked?rules:null}:null};
 })();
