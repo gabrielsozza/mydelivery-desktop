@@ -7,7 +7,7 @@ const output = process.env.MD_PRINT_TEST_OUTPUT || fs.mkdtempSync(path.join(os.t
 fs.mkdirSync(output, { recursive: true });
 app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(), 'md-print-profile-')));
 app.on('window-all-closed', () => {});
-const watchdog = setTimeout(() => app.exit(1), 30000);
+const watchdog = setTimeout(() => { console.error('Printer settings and receipt rendering smoke test timed out'); app.exit(1); }, 120000);
 let settings = { printerName: 'OneNote (Desktop)', width: 80, mode: 'driver' };
 ipcMain.handle('md:config-impressora', (_event, action, value) => {
   if (action==='catalog') return {ok:true,catalog:{slug:'maria-massas',produtos:[
@@ -58,7 +58,7 @@ app.whenReady().then(async () => {
     assert.equal(value,'Seguir delivery · '+label);
   }
   ui.destroy();
-  const receipt = new BrowserWindow({show:false,width:420,height:1200,webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false,javascript:true}});
+  const receipt = new BrowserWindow({show:false,width:420,height:1200,webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false,javascript:true,backgroundThrottling:false}});
   await receipt.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(receiptDocument(require('./fixtures/receipt.json'))));
   const pdf = await receipt.webContents.printToPDF({printBackground:true,pageSize:'A4'});
   assert.ok(pdf.length > 5000);

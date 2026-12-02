@@ -20,8 +20,8 @@ async function receiptRaster(contents, paperWidth, cut) {
     if (!Number.isSafeInteger(model.height) || model.height < 1 || model.height > 100000)
       throw Error('Não foi possível medir a comanda para impressão.');
     const atDot = y => Math.round(y * dots / cssWidth);
-    for (let y = 0; y < model.height; y += 96) {
-      const height = Math.min(96, model.height - y);
+    for (let y = 0; y < model.height; y += 768) {
+      const height = Math.min(768, model.height - y);
       const rows = atDot(y + height) - atDot(y);
       const { data } = await inspector.sendCommand('Page.captureScreenshot', {
         format: 'png', captureBeyondViewport: true,
@@ -36,7 +36,11 @@ async function receiptRaster(contents, paperWidth, cut) {
         // Chromium paints the document in grayscale on an opaque white body.
         if (pixels[p * 4] < 160) ink[p >> 3] |= 128 >> (p & 7);
       }
-      chunks.push(Buffer.from([29, 118, 48, 0, stride, 0, rows & 255, rows >> 8]), ink);
+      // The printer can consume short bands even when Chromium captured a larger tile.
+      for (let row = 0; row < rows; row += 192) {
+        const band = Math.min(192, rows - row);
+        chunks.push(Buffer.from([29,118,48,0,stride,0,band,0]), ink.subarray(row * stride,(row + band) * stride));
+      }
     }
   } finally {
     if (inspector.isAttached()) {
