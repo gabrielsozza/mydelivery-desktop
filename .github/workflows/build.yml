@@ -31,6 +31,17 @@ jobs:
         run: npx electron test/print-render-smoke.cjs
       - name: Validar NFC-e automática e tamanho do papel
         run: npx electron test/fiscal-smoke.cjs
+      - name: Usar o compilador nativo do pacote NSIS verificado
+        shell: pwsh
+        run: |
+          # The .cmd wrapper reparses quoted NSIS defines. Pass arguments directly to the native compiler.
+          $entry = node -e "const nsis=require('./package.json').build.toolsets.nsis;require('app-builder-lib/out/toolsets/windows').getMakeNsisPath(nsis).then(result=>console.log(result.path))"
+          if ($LASTEXITCODE -ne 0) { throw 'Falha ao preparar o compilador do instalador' }
+          $bundle = Split-Path -Parent ($entry | Select-Object -Last 1)
+          $win = Join-Path $bundle 'windows'
+          if (!(Test-Path "$win/Bin/makensis.exe")) { throw 'Compilador nativo ausente' }
+          Copy-Item "$bundle/elevate.exe" "$win/elevate.exe" -Force
+          "ELECTRON_BUILDER_NSIS_DIR=$win" >> $env:GITHUB_ENV
       - name: Build + publicar (Windows)
         run: npm run dist:win
         env:
