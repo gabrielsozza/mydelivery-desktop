@@ -22,6 +22,8 @@ function Install-App {
   for ($n=0; $n -lt 5; $n++) {
     if ($p.WaitForExit(5000)) { break }
     Add-Type -AssemblyName UIAutomationClient
+    $p.Refresh()
+    if ($p.MainWindowHandle -eq 0) { continue }
     $dialog = [System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
     if ($dialog) {
       $dialog.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name } | Out-Host
