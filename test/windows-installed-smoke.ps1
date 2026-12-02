@@ -19,8 +19,13 @@ function Install-App {
   # NSIS requires /D to be last and unquoted, even when the path contains spaces.
   Write-Output "Starting installation in $installDir"
   $p = Start-Process -FilePath $Installer -ArgumentList "/S /D=$installDir" -PassThru
-  for ($n=0; $n -lt 12; $n++) {
+  for ($n=0; $n -lt 5; $n++) {
     if ($p.WaitForExit(5000)) { break }
+    Add-Type -AssemblyName UIAutomationClient
+    $dialog = [System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
+    if ($dialog) {
+      $dialog.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name } | Out-Host
+    }
     Get-Process -Name 'MyDelivery*','Uninstall*' -ErrorAction SilentlyContinue | Select-Object Id,ProcessName,MainWindowTitle,Responding | Out-Host
     if (Test-Path $installDir) { Get-ChildItem $installDir | Select-Object -First 4 Name,Length | Out-Host }
   }
