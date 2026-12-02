@@ -47,6 +47,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: Validate installed Windows package before publishing the release
+        timeout-minutes: 6
         shell: pwsh
         run: ./test/windows-installed-smoke.ps1 -Installer dist/MyDelivery-Setup.exe -TestRepair
 
