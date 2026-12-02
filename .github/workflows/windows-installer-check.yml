@@ -4,7 +4,7 @@ on:
     branches: ['fix/windows-installer-validation']
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
 jobs:
   installed-windows:
     runs-on: windows-latest
@@ -17,6 +17,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release download v1.0.61 --pattern MyDelivery-Setup.exe --dir release -R gabrielsozza/mydelivery-desktop
+          if ((Get-FileHash release/MyDelivery-Setup.exe).Hash.ToLower() -ne '6c3285dc033c591d03d5fee51251eb6a06d99197c2c54354d50878d4faeeb4f5') { throw 'Installer checksum mismatch' }
       - name: Test installed executable and repair on Windows
         shell: pwsh
         run: ./test/windows-installed-smoke.ps1 -Installer release/MyDelivery-Setup.exe -TestRepair
