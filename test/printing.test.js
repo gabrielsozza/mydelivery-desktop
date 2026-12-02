@@ -643,3 +643,43 @@ test('cashier prints even with no fiscal printer and a missing iFood item rule; 
   assert.deepEqual(f.raw.map(j=>j[1]),['PIZZARIA']);
   assert.equal(f.jobs.length,1);
 });
+
+test('channel controls deliver a single cashier copy and the chosen preparation or full content at each station', async t => {
+  const f = setup(t);
+  f.setPrinters(['CAIXA','COZINHA','PIZZARIA','BAR'].map(name=>({name})));
+  const header = 'DELIVERY\nPedido 748\nCliente\nNome: Exemplo\nEntrega: Rua A, 90\n--------------------------------\nItens\n';
+  const tail = '--------------------------------\nPagamento\nForma de Pagamento: PIX\n--------------------------------\nTotal: R$ 50,00\n';
+  const spans=[];
+  let body=header;
+  for(const [index,name] of ['Pizza','Massa','Suco'].entries()){
+    const start=body.length; body+='(1) '+name+' R$ 10,00\n  + Opcao '+name+'\n';
+    spans.push({name,productId:index+1,start,end:body.length});
+  }
+  const bytes=Buffer.from(body+tail);
+  const rules={categories:{},products:{1:'PIZZARIA',2:'COZINHA',3:'BAR'},external:{},byName:{},receipts:{COZINHA:'full'},
+    cashierPrinter:'CAIXA',cashierChannels:['ifood','delivery'],
+    channelReceipts:{ifood:{COZINHA:'whole',PIZZARIA:'off',BAR:'off'},delivery:{COZINHA:'sector',PIZZARIA:'sector',BAR:'sector'}}};
+  await f.service.save({printerName:'PIZZARIA',width:80,mode:'raw',fiscal:{printerName:'CAIXA',width:80},routingUpdate:{slug:'maria-massas',rules}});
+  const ctx={restaurantSlug:'maria-massas',itemSpans:spans,orderId:748};
+  const service=createPrintingService(f.options);
+  await service.print(bytes,null,{...ctx,orderChannel:'ifood'});
+  assert.deepEqual(f.raw.map(job=>job[1]),['COZINHA']);
+  const full=f.raw[0][0].toString('ascii');
+  for(const text of ['Pedido 748','Rua A, 90','Pizza','Massa','Suco','PIX','50,00']) assert.ok(full.includes(text),text);
+  await service.print(bytes,null,{...ctx,orderChannel:'delivery'});
+  assert.deepEqual(f.raw.slice(1).map(job=>job[1]),['PIZZARIA','COZINHA','BAR']);
+  for(const [i,name] of ['Pizza','Massa','Suco'].entries()){
+    const ticket=f.raw[i+1][0].toString('ascii');
+    assert.ok(ticket.includes('Pedido 748') && ticket.includes('Opcao '+name));
+    for(const other of ['Pizza','Massa','Suco'].filter(n=>n!==name)) assert.ok(!ticket.includes('Opcao '+other));
+    assert.doesNotMatch(ticket,/Rua A|PIX|50,00/);
+  }
+  rules.channelReceipts.ifood.COZINHA='preparation';
+  await service.save({...service.settings(),routingUpdate:{slug:'maria-massas',rules}});
+  await service.print(bytes,null,{...ctx,orderChannel:'ifood'});
+  const prep=f.raw.at(-1)[0].toString('ascii');
+  for(const name of ['Pedido 748','Pizza','Massa','Suco']) assert.ok(prep.includes(name));
+  assert.doesNotMatch(prep,/Rua A|PIX|50,00/);
+  assert.deepEqual(f.jobs.map(job=>job.deviceName),['CAIXA','CAIXA','CAIXA']);
+  for(const win of f.windows) for(const text of ['Rua A, 90','Pizza','Massa','Suco','PIX','50,00']) assert.ok(win.html.includes(text));
+});

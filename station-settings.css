@@ -17,19 +17,6 @@
 @media(max-width:540px){body{padding:14px}.card{padding:15px}.station-row{grid-template-columns:1fr;gap:5px}}
 
 .routing-on .copy-content { display: none; }
-.receipt-options {
-  margin: 16px 0 20px;
-  padding: 14px;
-  border: 1px solid #e3ded8;
-  border-radius: 10px;
-  background: white;
-}
-.receipt-options h3 { margin: 0; font-size: 16px; }
-.receipt-options .station-row { padding: 9px 0; border-top: 1px solid #eee9e4; }
-.receipt-options .station-row:last-child { padding-bottom: 0; }
-.receipt-options .station-row span { font-weight: 600; overflow-wrap: anywhere; }
-.receipt-options select:focus-visible { outline: 2px solid #ba510d; outline-offset: 2px; }
-
 [hidden]{display:none!important}
 .device-group{border-top:1px solid #e5dfd9;margin:16px 0;padding:18px 0 0}
 .device-group h2{font-size:18px;margin:0 0 14px}
@@ -52,3 +39,13 @@
 .cashier-card .channel-grid {grid-template-columns:repeat(2,minmax(0,1fr))}
 .cashier-card .channel-grid label {border:1px solid #e6dfd9;padding:9px;cursor:pointer}
 .cashier-card .channel-grid label:has(:checked) {color:#813600;background:#fff0e1;border-color:#efaa72}
+
+#channel-destinations > label {margin-top:4px}
+#order-source {font-weight:650;margin-bottom:8px}
+#destination-rows {background:white;border:1px solid #e4d7cc;border-radius:10px;padding:0 12px}
+#destination-rows:empty {display:none}
+#destination-rows .station-row {padding:10px 0;grid-template-columns:minmax(0,1fr) minmax(0,62%)}
+#destination-rows .station-row + .station-row {border-top:1px solid #eee7e0}
+#destination-rows .station-row span {font-weight:650;overflow-wrap:anywhere}
+#destination-rows select,#add-destination select {margin:0;padding:8px;font-size:14px}
+#add-destination:not(:empty) {margin-top:10px}

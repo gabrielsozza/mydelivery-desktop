@@ -61,6 +61,11 @@ function createPrintingService({ app, BrowserWindow, rawPrint, getContents }) {
       const targets = [maria.fallback, ...Object.values(maria.categories), ...Object.values(maria.products), ...Object.values(maria.external)];
       maria.receipts = Object.fromEntries(targets.filter(name => name?.trim().toUpperCase() === 'COZINHA').map(name => [name, 'full']));
     }
+    if (maria && !maria.channelReceipts) {
+      const destinations = [maria.fallback,...Object.values(maria.products),...Object.values(maria.categories),...Object.values(maria.external)];
+      const kitchen = destinations.find(name => name?.trim().toUpperCase() === 'COZINHA');
+      if (kitchen) maria.channelReceipts = {ifood:{[kitchen]:'sector'}, delivery:{[kitchen]:'sector'}};
+    }
     return { routes, fiscal, mainReceipt: saved.mainReceipt === 'kitchen' ? 'kitchen' : 'full', printerName: typeof saved.printerName === 'string' ? saved.printerName : '', width: saved.width === 58 ? 58 : 80, mode: ['auto', 'driver', 'raw'].includes(saved.mode) ? saved.mode : 'auto', extras: Array.isArray(saved.extras)?saved.extras.filter(x=>x&&typeof x.printerName==='string'&&x.printerName).map(x=>({printerName:x.printerName,width:x.width===58?58:80,mode:['auto','driver','raw'].includes(x.mode)?x.mode:'auto',receipt:x.receipt==='full'?'full':'kitchen'})):[], kitchen: saved.kitchen && typeof saved.kitchen.printerName === 'string' && saved.kitchen.printerName ? { ...(saved.kitchen.receipt ? {receipt:saved.kitchen.receipt} : {}), printerName: saved.kitchen.printerName, width: saved.kitchen.width === 58 ? 58 : 80, mode: ['auto', 'driver', 'raw'].includes(saved.kitchen.mode) ? saved.kitchen.mode : 'auto' } : null };
   }
   async function list(source) {
@@ -135,7 +140,7 @@ function createPrintingService({ app, BrowserWindow, rawPrint, getContents }) {
     // The automatic path uses the same large, readable document layout as the
     // browser. Native ESC/POS remains an explicit choice for devices whose
     // driver cannot print a receipt document.
-    const largeKitchen = config.station && printer.name.trim().toUpperCase() === 'PIZZARIA';
+    const largeKitchen = config.station && (printer.name.trim().toUpperCase() === 'PIZZARIA' || config.largePreparation);
     const nativeStation = config.station && config.mode === 'auto';
     if ((config.mode === 'raw' || nativeStation) && !isVirtual(printer.name)) {
       await rawPrint(testReceipt ? testBytes : thermalReceipt(bytes, config.width, config.station, largeKitchen), printer.name);
@@ -200,13 +205,18 @@ function createPrintingService({ app, BrowserWindow, rawPrint, getContents }) {
     const cashierName = rules?.cashierPrinter ?? fiscalName;
     const cashierCopy = cashierName && targetMode === 'all' && !context?.testReceipt && !context?.report
       && channels?.includes(context?.orderChannel);
-    const separateCashier = !!(rules && cashierCopy);
+    const channel = context?.orderChannel;
+    const choices = targetMode === 'all' && channel && Object.hasOwn(rules?.channelReceipts || {}, channel)
+      ? rules.channelReceipts[channel] : null;
+    const independentCopies = !!(rules && (cashierCopy || choices));
     const failures = [];
     let routed;
     if (rules && !context?.testReceipt && targetMode !== 'cashier' && !context?.report) {
-      try { routed = routeItems(bytes, context?.itemSpans, rules); }
+      const assigned = [rules.fallback,...Object.values(rules.products),...Object.values(rules.categories),...Object.values(rules.external)].filter(Boolean);
+      const needsItems = !choices || assigned.some(name => !Object.hasOwn(choices,name) || choices[name] === 'sector');
+      try { routed = needsItems ? routeItems(bytes, context?.itemSpans, rules) : new Map(); }
       catch (error) {
-        if (!separateCashier) throw error;
+        if (!independentCopies) throw error;
         failures.push(error.message);
         routed = new Map();
       }
@@ -215,10 +225,16 @@ function createPrintingService({ app, BrowserWindow, rawPrint, getContents }) {
     let targets;
     if (routed) {
       const configs = [config, config.kitchen, ...config.extras].filter(Boolean);
+      for (const [name, choice] of Object.entries(choices || {})) {
+        if (choice === 'off') routed.delete(name);
+        if (choice === 'whole' || choice === 'preparation') routed.set(name,bytes);
+      }
       targets = Array.from(routed, ([printerName, ticket]) => {
+        const choice = choices && Object.hasOwn(choices,printerName) ? choices[printerName] : null;
+        const full = choice ? choice === 'whole' : rules.receipts?.[printerName] === 'full';
         const device = configs.find(c => c.printerName === printerName);
         return {printerName, width:device?.width || 80, mode:device?.mode || 'auto',
-          label:printerName, receipt:rules.receipts?.[printerName] === 'full' ? 'full' : 'kitchen', station:context.restaurantSlug === 'maria-massas', ticket:orderWithoutInvoice(ticket)};
+          label:printerName, largePreparation:choice === 'sector' || choice === 'preparation', receipt:full ? 'full' : 'kitchen', station:context.restaurantSlug === 'maria-massas', ticket:orderWithoutInvoice(ticket)};
       });
       context={...context,forceKitchenCompact:true};
     } else if (targetMode === 'kitchen') {
@@ -250,7 +266,7 @@ function createPrintingService({ app, BrowserWindow, rawPrint, getContents }) {
         orderTargets.push({...target,printer});
       }
       catch (error) {
-        if (!separateCashier) throw error;
+        if (!independentCopies) throw error;
         failures.push(target.printerName + ': ' + error.message);
       }
     }
@@ -261,20 +277,20 @@ function createPrintingService({ app, BrowserWindow, rawPrint, getContents }) {
         width:cashierName === fiscalName ? config.fiscal.width : device?.width || 80,mode:device?.mode || 'auto',ticket:orderWithoutInvoice(bytes)}, true);
     }
     if (!orderTargets.length && failures.length) throw Error(failures.join(' '));
-    if (!orderTargets.length && channels?.length && targetMode === 'all' && !context?.report)
+    if (!orderTargets.length && (channels?.length || choices) && targetMode === 'all' && !context?.report)
       return {ok:true,ignorado:true};
 
     if (!orderTargets.length) throw Error('Esta impressora está reservada para NFC-e. Confira o destino dos pedidos em Configurar impressora.');
     const unique = orderTargets.filter((target, i) => orderTargets.findIndex(t => t.printer.name === target.printer.name) === i);
-    if (unique.length === 1 && !separateCashier) return sendOne(unique[0].ticket || bytes, unique[0], unique[0].printer, context);
+    if (unique.length === 1 && !independentCopies) return sendOne(unique[0].ticket || bytes, unique[0], unique[0].printer, context);
     // Rendering timestamps change on automatic retries. Normalize only exact
     // generated timestamp/ETA spans, leaving all order and fiscal content intact.
     const stable = receiptDocument(bytes).replace(/>(\d{2}\/\d{2}\/\d{4}),? \d{2}:\d{2}(?::\d{2})?<\/span>/g, '>$1 TIMESTAMP</span>')
       .replace(/>Entrega prevista: \d{2}:\d{2} - \d{2}:\d{2}<\/span>/g, '>ETA</span>');
     const key = createHash('sha256').update(stable)
       .update(context && context.restaurantSlug === 'talentos-pizzas' && context.forceKitchenCompact !== true ? 'talentos-pizzas:full-kitchen' : '')
-      .update(context?.restaurantSlug || '').update(String(context?.orderId || '')).update(routed && !separateCashier ? JSON.stringify([rules.fallback,rules.categories,rules.products,rules.external]) : '')
-      .update(targetMode).update(separateCashier ? 'caixa:' + cashierName : JSON.stringify(unique.map(t => t.printer.name).sort())).digest('hex');
+      .update(context?.restaurantSlug || '').update(String(context?.orderId || '')).update(routed && !independentCopies ? JSON.stringify([rules.fallback,rules.categories,rules.products,rules.external]) : '')
+      .update(targetMode).update(independentCopies ? 'caixa:' + cashierName : JSON.stringify(unique.map(t => t.printer.name).sort())).digest('hex');
     const now = Date.now(), progress = readProgress();
     for (const [id, entry] of Object.entries(progress)) if (!entry || now - entry.at > 7 * 86400000) delete progress[id];
     const entry = progress[key] || { at: now, sent: [] };

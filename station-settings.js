@@ -15,27 +15,60 @@ const stationEditor=(()=>{
     field.add(new Option(empty,''));
     for (const p of eligible()) field.add(new Option(p.displayName || p.name,p.name));
     if (current && !eligible().some(p=>p.name===current)) field.add(new Option(current+' (indisponível)',current));
-    field.value=current||''; field.onchange=()=>{change(field.value);renderReceipts();};return field;
+    field.value=current||''; field.onchange=()=>{change(field.value);renderChannels();};return field;
   }
   function binding(key,id){return value=>{if (value) rules[key][id]=value;else delete rules[key][id];};}
   function row(text,select){
     const r=el('div',null,'station-row');r.append(el('span',text),select);return r;
   }
-  function renderReceipts(){
-    const rows = $('receipt-rows');
+  function renderChannels(){
+    const rows = $('destination-rows'), add = $('add-destination');
     rows.replaceChildren();
-    const targets = new Set([rules.fallback, ...Object.values(rules.categories), ...Object.values(rules.products), ...Object.values(rules.external)]);
-    targets.delete('');
-    targets.delete($('fiscal').value);
-    $('station-receipts').hidden = !targets.size;
-    for (const name of [...targets].sort((a,b)=>a.localeCompare(b,'pt-BR'))) {
+    add.replaceChildren();
+    if (!rules || !$('station-on').checked) return;
+    const channel = $('order-source').value;
+    const cashier = $('cashier-printer').value;
+    const cashToggle = $('order-copies').querySelector('input[value="'+channel+'"]');
+    const overrides = rules.channelReceipts[channel] || {};
+    const assigned = new Set([rules.fallback,...Object.values(rules.categories),...Object.values(rules.products),...Object.values(rules.external)].filter(Boolean));
+    const targets = new Set([...assigned,...Object.keys(overrides)]);
+    function entry(name,options,value,change) {
       const field = el('select');
-      field.setAttribute('aria-label','Conteúdo da comanda de '+name);
-      field.add(new Option('Somente preparo','kitchen'));
-      field.add(new Option('Completa com endereço','full'));
-      field.value = rules.receipts[name] || 'kitchen';
-      field.onchange = () => { rules.receipts[name] = field.value; };
+      field.setAttribute('aria-label',name+' · '+$('order-source').selectedOptions[0].text);
+      options.forEach(([key,text])=>field.add(new Option(text,key)));
+      field.value=value;
+      field.onchange=()=>change(field.value);
       rows.append(row(name,field));
+      return field;
+    }
+    if (cashier) {
+      entry(norm(cashier)==='caixa'?'Caixa':'Caixa · '+cashier,[['whole','Pedido completo com endereço'],['off','Não imprimir']],cashToggle.checked?'whole':'off',
+        value=>{cashToggle.checked=value==='whole';});
+    }
+    const options=[['sector','Somente itens deste setor'],['preparation','Todos os itens para preparo'],['whole','Pedido completo com endereço'],['off','Não imprimir']];
+    function setChoice(name,value){
+      if (!rules.channelReceipts[channel]) rules.channelReceipts[channel]=Object.create(null);
+      rules.channelReceipts[channel][name]=value;
+    }
+    for (const name of [...targets].sort((a,b)=>a.localeCompare(b,'pt-BR'))) {
+      if (name===cashier || name===$('fiscal').value) continue;
+      const legacy=rules.receipts[name]==='full'?'legacy':'sector';
+      const choices=options.filter(([key])=>key!=='sector' || assigned.has(name));
+      if (legacy==='legacy' && assigned.has(name)) choices.push(['legacy','Itens do setor com dados de entrega']);
+      const value=Object.hasOwn(overrides,name)?overrides[name]:legacy;
+      entry(name,choices,value,newValue=>{
+        if (newValue==='legacy') delete rules.channelReceipts[channel]?.[name];
+        else setChoice(name,newValue);
+      });
+    }
+    const available=eligible().filter(p=>p.name!==cashier && !targets.has(p.name) && !/onenote|print to pdf|xps|fax/i.test(p.name));
+    if (available.length) {
+      const select=el('select');
+      select.setAttribute('aria-label','Adicionar destino para este tipo de pedido');
+      select.add(new Option('Adicionar impressora de preparo…',''));
+      available.forEach(p=>select.add(new Option(p.displayName||p.name,p.name)));
+      select.onchange=()=>{if(select.value){setChoice(select.value,'preparation');renderChannels();}};
+      add.append(select);
     }
   }
   function render(){
@@ -43,7 +76,7 @@ const stationEditor=(()=>{
     $('station-fields').hidden=!enabled;
     document.body.classList.toggle('routing-on',enabled);
     if (!enabled || !catalog) return;
-    renderReceipts();
+    renderChannels();
     const box=$('station-groups');box.replaceChildren();
     const fallback=destination('Destino dos itens sem regra',rules.fallback,'Solicitar configuração',v=>rules.fallback=v);
     $('station-fallback').replaceChildren(fallback);
@@ -110,7 +143,7 @@ const stationEditor=(()=>{
       if (current!==generation) return;
       if (!result.ok || !result.catalog) throw Error(result.motivo || 'Abra o painel da loja para carregar o cardápio.');
       catalog=result.catalog;const saved=stored[catalog.slug];
-      rules={receipts:Object.assign(Object.create(null),saved?.receipts),categories:{...saved?.categories},products:{...saved?.products},external:{...saved?.external},fallback:saved?.fallback||''};
+      rules={channelReceipts:Object.fromEntries(Object.entries(saved?.channelReceipts || {}).map(([key,values])=>[key,Object.assign(Object.create(null),values)])),receipts:Object.assign(Object.create(null),saved?.receipts),categories:{...saved?.categories},products:{...saved?.products},external:{...saved?.external},fallback:saved?.fallback||''};
       if (saved?.cashierPrinter !== undefined) rules.cashierPrinter = saved.cashierPrinter;
       if (Array.isArray(saved?.cashierChannels)) rules.cashierChannels = [...saved.cashierChannels];
       loaded=true;$('station-on').checked=!!saved;$('station-on').disabled=false;
@@ -118,6 +151,7 @@ const stationEditor=(()=>{
       render();
     }catch(error){if(current===generation) $('station-info').textContent=error.message;}
   }
+  $('order-source').onchange=renderChannels;
   $('station-on').onchange=render;$('station-search').oninput=render;$('fiscal').addEventListener('change',render);
   $('station-preset').onclick=preset;
   $('station-add').onclick=()=>{
@@ -126,5 +160,5 @@ const stationEditor=(()=>{
     if (!catalog.avulsos.some(n=>norm(n)===norm(name))) catalog.avulsos.push(name);
     $('station-search').value=name;field.value='';render();
   };
-  return {load,channels:()=>rules?.cashierChannels,cashier:()=>rules?.cashierPrinter,update:(active=true)=>loaded?{slug:catalog.slug,rules:active && $('station-on').checked?rules:null}:null};
+  return {load,renderChannels,channels:()=>rules?.cashierChannels,cashier:()=>rules?.cashierPrinter,update:(active=true)=>loaded?{slug:catalog.slug,rules:active && $('station-on').checked?rules:null}:null};
 })();

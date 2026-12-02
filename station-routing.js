@@ -50,6 +50,12 @@ function namedProducts(rows) {
 function validateRoutes(rules, printers, fiscal) {
   const names=new Set(printers.map(p=>p.name));
   const targets=new Set([rules.fallback,...Object.values(rules.categories),...Object.values(rules.products),...Object.values(rules.external)].filter(Boolean));
+  for (const choices of Object.values(rules.channelReceipts || {})) {
+    for (const [name,mode] of Object.entries(choices)) {
+      if (!['sector','preparation','whole','off'].includes(mode)) throw Error('Escolha um conteúdo válido para '+name+'.');
+      if (mode !== 'off') targets.add(name);
+    }
+  }
   if (!targets.size) throw Error('Escolha pelo menos uma impressora para os itens do pedido.');
   for (const name of targets) {
     if (!names.has(name)) throw Error('Instale ou substitua a impressora '+name+'.');

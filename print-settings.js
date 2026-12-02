@@ -27,7 +27,10 @@ function showSetup() {
   document.querySelector('#routed-cashier').hidden = !routed;
   document.querySelector('#shared-cashier').hidden = routed;
   document.querySelector('#shared-destination').textContent = fiscalSelect.value ? 'Impressora: ' + fiscalSelect.value : 'Escolha abaixo a impressora do caixa e da NFC-e.';
-  channels.hidden = !(routed ? document.querySelector('#cashier-printer').value : fiscalSelect.value);
+  channels.hidden = routed || !fiscalSelect.value;
+  document.querySelector('#cashier-title').textContent = routed ? 'Onde imprimir cada pedido' : 'Via completa no caixa';
+  document.querySelector('#channel-destinations').hidden = !routed;
+  stationEditor.renderChannels();
   document.body.classList.toggle('routing-on',sectors && document.querySelector('#station-on').checked);
 }
 setupKind.onchange = () => {

@@ -6,10 +6,13 @@
 <h1>Configurar impressora</h1><p>Escolha onde os pedidos deste computador serão impressos.</p>
 <div class="card"><label for="setup-kind">Como os pedidos são impressos?</label>
 <select id="setup-kind" disabled><option value="single">Uma impressora</option><option value="pair">Principal e cozinha</option><option value="sectors">Várias impressoras e setores</option></select>
-<section class="cashier-card" aria-labelledby="cashier-title"><h2 id="cashier-title">Via completa no caixa</h2><div id="routed-cashier" hidden><label for="cashier-printer">Impressora do caixa</label><select id="cashier-printer"></select></div><div id="shared-cashier">
-<p class="help" id="shared-destination"></p></div><fieldset id="order-copies"><legend>Quais pedidos imprimir no caixa?</legend>
+<section class="cashier-card" aria-labelledby="cashier-title"><h2 id="cashier-title">Via completa no caixa</h2><div id="shared-cashier">
+<p class="help" id="shared-destination"></p></div><div id="channel-destinations" hidden>
+<label for="order-source">Tipo de pedido</label><select id="order-source"><option value="ifood">iFood</option><option value="delivery">Delivery da loja</option><option value="mesa">Mesa</option><option value="balcao">Balcão</option><option value="retirada">Retirada na loja</option><option value="food99">99Food</option></select>
+<div id="destination-rows"></div><div id="add-destination"></div></div>
+<fieldset id="order-copies"><legend>Quais pedidos imprimir no caixa?</legend>
 <p>A via inclui todos os itens, cliente, endereço de entrega, pagamento e total.</p>
-<div class="channel-grid"><label><input type="checkbox" value="ifood">iFood</label><label><input type="checkbox" value="delivery">Delivery da loja</label><label><input type="checkbox" value="mesa">Mesa</label><label><input type="checkbox" value="balcao">Balcão</label><label><input type="checkbox" value="retirada">Retirada na loja</label><label><input type="checkbox" value="food99">99Food</label></div></fieldset><details id="fiscal-options"><summary>Configurar NFC-e e papel fiscal</summary><label for="fiscal">Impressora da NFC-e</label><select id="fiscal"></select><p class="help">Esta impressora também recebe as novas NFC-e autorizadas enquanto o painel estiver aberto.</p>
+<div class="channel-grid"><label><input type="checkbox" value="ifood">iFood</label><label><input type="checkbox" value="delivery">Delivery da loja</label><label><input type="checkbox" value="mesa">Mesa</label><label><input type="checkbox" value="balcao">Balcão</label><label><input type="checkbox" value="retirada">Retirada na loja</label><label><input type="checkbox" value="food99">99Food</label></div></fieldset><details id="routed-cashier" hidden><summary>Escolher impressora do caixa</summary><label for="cashier-printer">Impressora do caixa</label><select id="cashier-printer"></select></details><details id="fiscal-options"><summary>Configurar NFC-e e papel fiscal</summary><label for="fiscal">Impressora da NFC-e</label><select id="fiscal"></select><p class="help">Esta impressora também recebe as novas NFC-e autorizadas enquanto o painel estiver aberto.</p>
 <label for="fiscal-width">Papel da NFC-e</label><select id="fiscal-width"><option value="80">80 mm</option><option value="58">58 mm</option></select></details><div id="fiscal-status" role="status"></div></section>
 <section class="device-group"><h2>Pedidos</h2><label for="printer">Impressora principal dos pedidos</label><select id="printer" disabled><option>Carregando impressoras…</option></select>
 <div id="virtual-note" class="notice" hidden></div>
@@ -26,15 +29,12 @@
 </details><section class="sectors"><h2>Impressoras de preparo</h2>
 <label class="switch-line"><input type="checkbox" id="station-on" disabled>Separar itens por impressora</label>
 <p id="station-info" role="status"></p>
-<div id="station-fields" hidden><button id="station-preset" type="button" hidden>Aplicar distribuição da Maria Massas</button>
-<details class="receipt-options" id="station-receipts" hidden aria-labelledby="receipt-heading">
-<summary id="receipt-heading">Dados adicionais na comanda de preparo</summary>
-<p>Cada setor recebe os itens atribuídos a ele. Escolha aqui se também precisa dos dados de entrega e pagamento.</p>
-<div id="receipt-rows"></div></details>
+<details id="station-fields" hidden><summary>Distribuição de categorias e produtos</summary><button id="station-preset" type="button" hidden>Aplicar distribuição da Maria Massas</button>
+
 <label for="station-search">Categorias e produtos</label><input type="search" id="station-search" placeholder="Buscar no cardápio">
 <div id="station-groups"></div>
 <label for="station-name">Adicionar nome usado em aplicativo de delivery</label><div class="station-add"><input id="station-name" type="text" maxlength="200"><button id="station-add" type="button">Adicionar</button></div>
-<label>Destino dos itens sem regra</label><div id="station-fallback"></div></div></section>
+<label>Destino dos itens sem regra</label><div id="station-fallback"></div></details></section>
 <details class="paper-test"><summary>Testar uma impressora</summary><label for="test-dest">Impressora do teste</label><select id="test-dest"></select>
 <label class="inline"><input id="test-direct" type="checkbox">Usar teste térmico direto (ESC/POS)</label>
 <p>O teste envia um único cupom curto à impressora selecionada.</p></details>
