@@ -42,12 +42,12 @@ function isAddress(text) {
 // section boundaries before either driver rendering or thermal line wrapping,
 // so multiline customer/payment values cannot leak into the kitchen copy.
 // Item notes are deliberately not searched for words such as "Cliente".
-function kitchenReceipt(input, keepItemPrices = false) {
+function kitchenReceipt(input, { keepCustomer = false } = {}) {
   const out = [];
   let section = '';
   for (const line of receiptLines(input)) {
     const text = line.text;
-    if (!line.image && text === 'Cliente') { section = 'customer'; continue; }
+    if (!keepCustomer && !line.image && text === 'Cliente') { section = 'customer'; continue; }
     if (!line.image && text === 'Pagamento') { section = 'payment'; continue; }
     if (!line.image && (text === 'Itens' || /^\(\d+(?:[.,]\d+)?\)\s/.test(text))) section = 'items';
     if (section === 'customer') {
@@ -67,7 +67,7 @@ function kitchenReceipt(input, keepItemPrices = false) {
       if (/^(?:Subtotal|Desconto|Taxa de entrega|Servico \(10%\)|Total|Troco(?: para)?):|^\s*-?\s*R\$\s*[\d.,]+\s*$/.test(text)) continue;
       section = '';
     }
-    if (section === 'items' && !line.image && !keepItemPrices) {
+    if (section === 'items' && !line.image) {
       if (/^[-=]{8,}$/.test(text)) section = '';
       // Old receipts put long-item amounts on their own next line.
       if (/^\s*-?\s*R\$\s*-?[\d.,]+\s*$/.test(text)) continue;
@@ -77,9 +77,17 @@ function kitchenReceipt(input, keepItemPrices = false) {
   }
   return Buffer.concat(out);
 }
-// Routed preparation tickets keep only the prices of the selected items.
+// Maria Massas routes by byte offsets first. Strip prices only on the resulting
+// station copy, including modifiers with prices before a note or pizza size.
+function withoutStationAmounts(line) {
+  if (line.image || !line.text.includes('R$')) return line;
+  const strip = text => text.replace(/[ \t]*\([ \t]*[+-]?[ \t]*R\$[ \t]*-?[\d.,]+[ \t]*\)|[ \t]*R\$[ \t]*-?[\d.,]+/g, '');
+  const text = strip(line.text);
+  if (/^[\s+*-]*$/.test(text)) return null;
+  return { ...line, text, raw: Buffer.from(strip(line.raw.toString('latin1')), 'latin1') };
+}
 function stationReceipt(input, printerName, full = false) {
-  const lines = receiptLines(full ? input : kitchenReceipt(input, true));
+  const lines = receiptLines(kitchenReceipt(input, { keepCustomer: full })).map(withoutStationAmounts).filter(Boolean);
   const sector = printerName.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
     .replace(/[^ -~]/g, '').trim().toUpperCase();
   const heading = Buffer.from('\x1b@\x1ba\x01\x1bE\x01SETOR: ' + sector + '\x1bE\x00\n', 'ascii');
@@ -252,6 +260,7 @@ function receiptDocument(input, width = 80, station = false) {
     const scale = width === 80 || preparationRow || address || customer || heading || item ? 1 : Math.min(1, usablePx / Math.max(1, units * 7.6));
     if (address) line = line.replace(/font-size:[\d.]+px/g, 'font-size:' + baseFont + 'px');
     if (heading) line = line.replace(/font-size:[\d.]+px/g, 'font-size:' + (/^Pedido\s+#?\d+$/i.test(plain.trim()) && width === 80 ? 21 : 18) + 'px').replace(/font-weight:\d+/g,'font-weight:900');
+    if (station && mainItem) line = line.replace(/font-weight:\d+/g,'font-weight:900');
     if (preparationRow) line = line.replace(/font-size:[\d.]+px/g, 'font-size:' + (width === 58 ? 12.5 : mainItem ? 16 : 15) + 'px');
     // Keep short names and amounts on one line. If that would require tiny
     // type, let the name use the full row and put the intact amount below it.

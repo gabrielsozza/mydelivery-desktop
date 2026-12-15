@@ -511,11 +511,11 @@ test('mixed ticket retains only assigned items and modifiers at each station, wi
   await f.service.print(Buffer.from(bytes+'Pagamento\nTotal: R$ 45,00\n'),null,ctx);
   assert.deepEqual(f.raw.map(job=>job[1]),['PIZZARIA','COZINHA','BAR']);
   const [pizza,kitchen,bar]=f.rasters.map(job=>job.html);
-  assert.match(pizza,/SETOR: PIZZARIA/);assert.match(pizza,/DELIVERY/);assert.match(pizza,/R\$ 9,00/);
+  assert.match(pizza,/SETOR: PIZZARIA/);assert.match(pizza,/DELIVERY/);assert.doesNotMatch(pizza+kitchen+bar,/R\$|9,00|45,00|Pagamento/);
   assert.equal(pizza.split('Pizza especial').length,2);assert.doesNotMatch(pizza,/Nome:|Tipo: Pedido balcao/);
   assert.match(pizza,/sem cebola/);assert.doesNotMatch(pizza,/Prato|Sobremesa|Suco|Entrada|gelo|45,00/);
   assert.match(kitchen,/Entrada/);assert.match(kitchen,/Prato/);assert.match(kitchen,/Sobremesa/);assert.doesNotMatch(kitchen,/Suco|Pizza|gelo/);
-  assert.match(kitchen,/Entrega: Rua Um, 12/);assert.match(kitchen,/45,00/);
+  assert.match(kitchen,/Entrega: Rua Um, 12/);assert.doesNotMatch(kitchen,/45,00/);
   assert.doesNotMatch(pizza+bar,/Entrega: Rua Um|Nome: Teste/);
   assert.match(bar,/sem gelo/);assert.doesNotMatch(bar,/Prato|Pizza|Sobremesa|45,00/);
   await f.service.print(Buffer.from(bytes.slice(0,itemSpans[0].end)),null,{...ctx,itemSpans:itemSpans.slice(0,1)});
@@ -530,7 +530,7 @@ test('mixed ticket retains only assigned items and modifiers at each station, wi
   const reopened=createPrintingService(f.options);
   await reopened.print(Buffer.from(bytes+'Pagamento\nTotal: R$ 45,00\n'),null,ctx);
   const [,,fullBar]=f.rasters.slice(-3).map(job=>job.html);
-  assert.match(fullBar,/Entrega: Rua Um, 12/);assert.match(fullBar,/45,00/);
+  assert.match(fullBar,/Entrega: Rua Um, 12/);assert.doesNotMatch(fullBar,/R\$|45,00/);
   assert.doesNotMatch(fullBar,/Pizza especial|Sobremesa/);
   assert.doesNotMatch(f.rasters.at(-2).html,/Entrega: Rua Um|45,00/);
 });
@@ -610,10 +610,11 @@ test('Maria Massas existing station setup sends one full delivery to caixa and t
     assert.match(section, /font-weight:900[^>]*>\(1\) Pizza/);
     assert.doesNotMatch(section,/Rua A|Refrigerante|77,00/);
     assert.match(section,/Sem cebola/);
+    assert.doesNotMatch(section+f.rasters.at(-1).html,/R\$|69,00|8,00|77,00/);
     if (['ifood','delivery','retirada'].includes(orderChannel)) {
       assert.equal(f.jobs.length,before+1); assert.equal(f.jobs.at(-1).deviceName,'CAIXA');
       const html=f.windows.at(-1).html;
-      for(const value of ['Rua A, 123','Pizza Calabresa','Refrigerante','PIX','77,00']) assert.ok(html.includes(value));
+      for(const value of ['Rua A, 123','Pizza Calabresa','Refrigerante','PIX','69,00','8,00','77,00']) assert.ok(html.includes(value));
     } else assert.equal(f.jobs.length,before);
   }
   await f.service.save({...f.service.settings(),routingUpdate:{slug:'maria-massas',rules:{...rules,cashierChannels:[]}}});
@@ -666,7 +667,8 @@ test('channel controls deliver a single cashier copy and the chosen preparation 
   await service.print(bytes,null,{...ctx,orderChannel:'ifood'});
   assert.deepEqual(f.raw.map(job=>job[1]),['COZINHA']);
   const full=f.rasters[0].html;
-  for(const text of ['Pedido 748','Rua A, 90','Pizza','Massa','Suco','PIX','50,00']) assert.ok(full.includes(text),text);
+  for(const text of ['Pedido 748','Rua A, 90','Pizza','Massa','Suco']) assert.ok(full.includes(text),text);
+  assert.doesNotMatch(full,/R\$|PIX|50,00/);
   await service.print(bytes,null,{...ctx,orderChannel:'delivery'});
   assert.deepEqual(f.raw.slice(1).map(job=>job[1]),['PIZZARIA','COZINHA','BAR']);
   for(const [i,name] of ['Pizza','Massa','Suco'].entries()){
@@ -704,4 +706,16 @@ test('saved delivery destinations also receive pickup once, with per-printer pic
   await f.service.save(config);
   assert.deepEqual((await print('retirada')).printers,['BAR']);
   assert.deepEqual((await print('delivery')).printers,['PIZZARIA','CAIXA']);
+});
+
+test('station copies preserve quantities, modifiers, notes and formatting without monetary amounts', () => {
+  const {stationReceipt}=require('../receipt-document');
+  const input=Buffer.from('Mesa: 04\nPedido 123\nItens\n\x1ba\0\x1bE\x01(1) Pizza 35cm    R$ 47,50\x1bE\0\n  1/2 Calabresa (R$ 23,00) - sem cebola\n  1/2 Portuguesa (R$ 24,50)\n  + Borda (R$ 5,00)\n  + R$ 7,00\n(2) Suco 600ml\n   R$ 12,00\n--------------------------------\nPagamento\nPIX\n--------------------------------\nTotal: R$ 71,50\n--------------------------------\n* Sem gelo *\n');
+  const before=Buffer.from(input);
+  for(const full of [false,true]) {
+    const copy=stationReceipt(input,'Cozinha',full).toString('latin1');
+    assert.doesNotMatch(copy,/R\$|PIX|Pagamento|Total|47,50|23,00|24,50|5,00|7,00|12,00|71,50/);
+    for(const text of ['Mesa: 04','Pedido 123','\x1bE\x01(1) Pizza 35cm\x1bE\0','1/2 Calabresa - sem cebola','1/2 Portuguesa','+ Borda','(2) Suco 600ml','* Sem gelo *']) assert.ok(copy.includes(text),text);
+  }
+  assert.deepEqual(input,before);
 });
