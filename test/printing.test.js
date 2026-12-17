@@ -21,8 +21,8 @@ function setup(t, behavior) {
     isDestroyed() { return this.destroyed; }
     destroy() { this.destroyed = true; }
   }
-  const options = { app: { getPath: () => dir }, BrowserWindow: Window, rasterize: async (contents,width,cut) => {
-    rasters.push({html:contents.html,width,cut});
+  const options = { app: { getPath: () => dir }, BrowserWindow: Window, rasterize: async (contents,width,cut,height) => {
+    rasters.push({html:contents.html,width,cut,height});
     return Buffer.from([29,118,48,0,1,0,1,0,128]);
   }, rawPrint: async (...args) => raw.push(args), getContents: () => ({ getPrintersAsync: async () => printers }) };
   return { service: createPrintingService(options), options, jobs, raw, windows, rasters, setPrinters: value => { printers = value; } };
@@ -718,4 +718,49 @@ test('station copies preserve quantities, modifiers, notes and formatting withou
     for(const text of ['Mesa: 04','Pedido 123','\x1bE\x01(1) Pizza 35cm\x1bE\0','1/2 Calabresa - sem cebola','1/2 Portuguesa','+ Borda','(2) Suco 600ml','* Sem gelo *']) assert.ok(copy.includes(text),text);
   }
   assert.deepEqual(input,before);
+});
+
+test('only Maria Massas delivery cashier measures the full ticket through the footer', async t => {
+  for (const width of [58,80]) {
+    const f = setup(t);
+    f.setPrinters([{name:'BAR'},{name:'CAIXA'}]);
+    const rules = {products:{1:'BAR'},categories:{},external:{},byName:{},receipts:{},
+      cashierPrinter:'CAIXA',cashierChannels:['ifood','delivery','retirada']};
+    const prefix = 'DELIVERY\nPedido 162\nCliente\nEntrega: Rua A, 5 (802)\nReferencia: Ed. Azul perto da praca\n--------------------------------\nItens\n';
+    const item = '(1) Pizza grande R$ 79,00\n';
+    const bytes = Buffer.from(prefix + item + '--------------------------------\nPagamento\nPIX\n--------------------------------\nTotal: R$ 79,00\n--------------------------------\n* Localizador iFood: 123 | Telefone: 0800 000 0000 *\nPowered By: MyDelivery\n');
+    const itemSpans = [{productId:1,name:'Pizza',start:prefix.length,end:prefix.length+item.length}];
+    for (const slug of ['maria-massas','maria-massas-outra']) {
+      await f.service.save({printerName:'BAR',width:80,mode:'driver',fiscal:{printerName:'CAIXA',width},routingUpdate:{slug,rules}});
+      for (const orderChannel of ['ifood','delivery','retirada']) {
+        const start = f.jobs.length;
+        await f.service.print(bytes,null,{orderId:start+1,restaurantSlug:slug,orderChannel,itemSpans});
+        assert.deepEqual(f.jobs.slice(start).map(j=>j.deviceName),['BAR','CAIXA']);
+        const fit = slug === 'maria-massas' && orderChannel !== 'retirada';
+        assert.deepEqual(f.jobs.at(-1).pageSize,fit ? {width:width*1000,height:Math.ceil(320*25400/96)+8000} : undefined);
+        assert.deepEqual(f.jobs[start].pageSize,slug === 'maria-massas' ? {width:80000,height:Math.ceil(320*25400/96)+1000} : undefined);
+        assert.equal(f.jobs.at(-1).pageRanges,undefined);
+        assert.doesNotMatch(f.windows[start].html,/Ed\. Azul|Rua A/);
+        const html=f.windows.at(-1).html;
+        assert.equal(html.includes('123<br>Telefone: 0800'),fit);
+        if (fit && width===58) assert.match(html,/font-size:12.5px[^>]*>\* Localizador iFood/);
+        for (const part of ['Ed. Azul','802','79,00','Telefone: 0800','Powered By: MyDelivery']) assert.ok(html.includes(part),part);
+      }
+    }
+  }
+});
+
+test('Maria Massas iFood raster cashier feeds 8 mm after the whole receipt in one job',async t=>{
+  const f=setup(t);
+  f.setPrinters([{name:'BAR'},{name:'CAIXA'}]);
+  const rules={products:{1:'BAR'},categories:{},external:{},byName:{},receipts:{},
+    cashierPrinter:'CAIXA',cashierChannels:['ifood'],channelReceipts:{ifood:{BAR:'off'}}};
+  await f.service.save({printerName:'BAR',width:80,mode:'auto',kitchen:{printerName:'CAIXA',width:80,mode:'raw'},
+    routingUpdate:{slug:'maria-massas',rules}});
+  const bytes=Buffer.from('DELIVERY\nCliente\nEntrega: Rua A\nReferencia: Edificio Azul\nItens\n(1) Massa\nPagamento\nForma de Pagamento: PIX\nTotal: R$ 59,93\nLocalizador iFood: 123 | Telefone: 0800 000 0000\nPowered By: MyDelivery\n\x1dV\x01');
+  await f.service.print(bytes,null,{restaurantSlug:'maria-massas',orderChannel:'ifood',orderId:164});
+  assert.deepEqual(f.raw.map(r=>r[1]),['CAIXA']);
+  assert.equal(f.rasters[0].height,320+Math.ceil(8*96/25.4));
+  assert.equal(f.rasters[0].cut,true);
+  assert.match(f.rasters[0].html,/Referencia: Edificio Azul[\s\S]*PIX[\s\S]*59,93[\s\S]*Telefone: 0800[\s\S]*Powered By/);
 });

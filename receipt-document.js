@@ -206,7 +206,7 @@ function layoutReceipt(input, width = 80, forDriver = false) {
 
 // Converts the ESC/POS subset emitted by MyDelivery into an inert document for
 // the OS driver. Keep the same receipt content, including fiscal raster QR codes.
-function receiptDocument(input, width = 80, station = false) {
+function receiptDocument(input, width = 80, station = false, fitCashierPage = false) {
   const bytes = layoutReceipt(input, width, true);
   if (!bytes.length || bytes.length > 2 * 1024 * 1024) throw new Error('Cupom vazio ou grande demais.');
   width = width === 58 ? 58 : 80;
@@ -252,7 +252,10 @@ function receiptDocument(input, width = 80, station = false) {
     // Match the available paper width without wrapping prices or clipping text.
     const usablePx = (printableWidth - sidePadding * 2) * 96 / 25.4;
     const address = isAddress(plain);
-    const customer = /^(?:Nome|Telefone|Fone|Obs|Observacao|Referencia|Forma de Pagamento):/i.test(plain);
+    // Reserve two readable contact lines even on a narrow cashier roll.
+    const locator = fitCashierPage && /^(?:\* )?Localizador iFood: \d{1,20}(?: \| Telefone: [+0-9() -]{3,32})?(?: \*)?$/.test(plain);
+    if (locator) line = line.replace(' | Telefone: ', '<br>Telefone: ');
+    const customer = locator || /^(?:Nome|Telefone|Fone|Obs|Observacao|Referencia|Forma de Pagamento):/i.test(plain);
     const tableHeading = /^Mesa\s+\S/i.test(plain);
     const heading = tableHeading || (width === 80 && isHeading(plain)) || (station && /^(?:SETOR:|Mesa:|PEDIDO CANCELADO)/i.test(plain));
     // Addresses may flow onto another line; never shrink a long street to tiny text.

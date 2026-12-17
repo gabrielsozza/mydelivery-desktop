@@ -8,6 +8,8 @@ const { routeItems, validateRoutes } = require('./station-routing');
 const { receiptRaster } = require('./receipt-raster');
 const { fiscalDocument } = require('./fiscal-document');
 
+// Full routed cashier copy only. Leave 8 mm of paper below the last line.
+const cashierTailMm = 8;
 const orderChannels = ['ifood', 'delivery', 'mesa', 'balcao', 'retirada', 'food99'];
 function fiscalChannels(value) {
   return orderChannels.filter(channel => Array.isArray(value) && value.includes(channel));
@@ -146,7 +148,7 @@ function createPrintingService({ app, BrowserWindow, rawPrint, getContents, rast
     // OneNote uses the regular driver path, never the thermal RAW spooler.
     const html = testReceipt
       ? `<!doctype html><meta charset="utf-8"><title>Teste MyDelivery</title><style>@page{size:${config.width}mm ${testHeightMm}mm;margin:0}body{margin:4mm;text-align:center;font:12pt/1.4 Arial,sans-serif}</style><b>MyDelivery</b><br>Teste de impressão`
-      : receiptDocument(bytes, config.width, config.station);
+      : receiptDocument(bytes, config.width, config.station, config.fitCashierPage);
     const testOptions = testReceipt ? {
       pageSize: { width: config.width * 1000, height: testHeightMm * 1000 },
       pageRanges: [{ from: 0, to: 0 }]
@@ -159,7 +161,10 @@ function createPrintingService({ app, BrowserWindow, rawPrint, getContents, rast
         // Keep one spool job and the configured cutter behavior for the entire receipt.
         const cut = [Buffer.from([29,86,1]), Buffer.from([29,86,0]), Buffer.from([29,86,66,0])].some(tail => bytes.subarray(-tail.length).equals(tail));
         const contents = printWindow.webContents;
-        const artwork = measuredBox(contents,'body').then(({height}) => rasterize(contents,config.width,cut,height,html));
+        const artwork = measuredBox(contents,'body').then(({height}) => {
+          const tailPx = config.fitCashierPage ? Math.ceil(cashierTailMm * 96 / 25.4) : 0;
+          return rasterize(contents,config.width,cut,height + tailPx,html);
+        });
         let timer;
         const timeout = new Promise((_,reject) => {
           timer = setTimeout(() => reject(Error('A comanda demorou para ficar pronta nesta impressora.')),45000);
@@ -169,11 +174,18 @@ function createPrintingService({ app, BrowserWindow, rawPrint, getContents, rast
         return { ok: true, printerName: printer.name, via: 'raw' };
       }
       // A custom form can be centered on a larger sheet by Windows POS drivers.
-      // Only routed stations with a content-sized profile opt into that form.
-      if (config.station && !testReceipt) {
+      // Only opt in on the designated targets. The full cashier copy must
+      // keep prices, contact and footer, so it cannot use stationReceipt().
+      if ((config.station || config.fitCashierPage) && !testReceipt) {
         const height = (await measuredBox(printWindow.webContents,'body')).height;
         if (!Number.isFinite(height) || height <= 0) throw Error('Não foi possível medir o cupom.');
-        testOptions.pageSize = {width:config.width*1000,height:Math.min(500000,Math.ceil(height*25400/96)+1000)};
+        const contentMicrons = Math.ceil(height * 25400 / 96);
+        // Allow for driver rounding and the cutter, including on long orders.
+        testOptions.pageSize = {
+          width: config.width * 1000,
+          height: config.fitCashierPage ? Math.max(40000, contentMicrons + cashierTailMm * 1000)
+            : Math.min(500000, contentMicrons + 1000)
+        };
       }
       await new Promise((resolve, reject) => {
         const timer = setTimeout(() => reject(new Error('O driver não confirmou o envio. Confira a fila da impressora antes de tentar novamente.')), 45000);
@@ -288,7 +300,9 @@ function createPrintingService({ app, BrowserWindow, rawPrint, getContents, rast
     for (const target of targets) addTarget(target);
     if (cashierCopy) {
       const device = [config,config.kitchen,...config.extras].find(p=>p?.printerName===cashierName);
-      addTarget({printerName:cashierName,label:'Caixa',receipt:'full',routedOrder:!!rules,
+      const fitCashierPage = context?.restaurantSlug === 'maria-massas'
+        && (channel === 'ifood' || channel === 'delivery');
+      addTarget({printerName:cashierName,label:'Caixa',receipt:'full',routedOrder:!!rules,fitCashierPage,
         width:cashierName === fiscalName ? config.fiscal.width : device?.width || 80,mode:device?.mode || 'auto',ticket:orderWithoutInvoice(bytes)}, true);
     }
     if (!orderTargets.length && failures.length) throw Error(failures.join(' '));
