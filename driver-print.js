@@ -214,6 +214,25 @@ function createPrintingService({ app, BrowserWindow, rawPrint, getContents, rast
   async function send(bytes, explicitName, context) {
     const config = settings(), printers = await list(context?.printerSource);
     const rules = Object.hasOwn(config.routes,context?.restaurantSlug) && config.routes[context.restaurantSlug];
+    // Maria Massas uses the primary printer for production. Reports go once
+    // to the configured cashier, independently of order channels and NFC-e.
+    if (rules && context?.restaurantSlug === 'maria-massas' && context.report === true &&
+        ['cashier', 'all'].includes(context.target || 'all')) {
+      const requested = rules.cashierPrinter || 'CAIXA';
+      const matches = printers.filter(p => p.name.trim().toUpperCase() === requested.trim().toUpperCase());
+      const name = matches.length === 1 ? matches[0].name : requested;
+      const stations = [rules.fallback, ...Object.values(rules.categories), ...Object.values(rules.products), ...Object.values(rules.external)];
+      if (stations.includes(name) && name.trim().toUpperCase() !== 'CAIXA')
+        throw Error('Selecione uma impressora do caixa separada dos setores de produção.');
+      const printer = printers.find(p => p.name === name);
+      if (!printer) throw Error('Impressora do caixa não encontrada. Confira o destino em Configurar impressora.');
+      const device = [config, config.kitchen, ...config.extras].find(p => p?.printerName === name);
+      return sendOne(config.fiscal ? orderWithoutInvoice(bytes) : bytes, {
+        label: 'Caixa', printerName: name, receipt: 'full', fitCashierPage: true,
+        width: name === config.fiscal?.printerName ? config.fiscal.width : device?.width || 80,
+        mode: device?.mode || 'auto'
+      }, printer, context);
+    }
     if (rules && (context?.report || context?.target === 'cashier')) {
       const mainName=selectPrinter(printers,config.printerName).name;
       const stations=[rules.fallback,...Object.values(rules.categories),...Object.values(rules.products),...Object.values(rules.external)];

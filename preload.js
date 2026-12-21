@@ -21,7 +21,7 @@ try {
 contextBridge.exposeInMainWorld('myDeliveryDesktop', {
   isDesktop: true,
   platform: process.platform, // 'win32' | 'darwin'
-  versao: '1.0.67',
+  versao: '1.0.69',
   impressoraFiscalAtiva: async () => !!(await ipcRenderer.invoke('md:fiscal-estado')),
   imprimirNotaFiscal: manualFiscal,
   impressaoCozinhaSomente: true,

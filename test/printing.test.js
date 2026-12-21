@@ -764,3 +764,59 @@ test('Maria Massas iFood raster cashier feeds 8 mm after the whole receipt in on
   assert.equal(f.rasters[0].cut,true);
   assert.match(f.rasters[0].html,/Referencia: Edificio Azul[\s\S]*PIX[\s\S]*59,93[\s\S]*Telefone: 0800[\s\S]*Powered By/);
 });
+
+test('Maria Massas: one closing and one table report go only to the cashier even if it also prints NFC-e', async t => {
+  const f = setup(t);
+  f.setPrinters(['PIZZARIA','CAIXA','BAR'].map(name=>({name})));
+  const rules = {products:{1:'PIZZARIA',2:'BAR'},categories:{},external:{},byName:{},receipts:{},cashierChannels:[]};
+  await f.service.save({printerName:'PIZZARIA',width:80,mode:'auto',fiscal:{printerName:'CAIXA',width:58},
+    routingUpdate:{slug:'maria-massas',rules}});
+  const service = createPrintingService(f.options);
+  for (const [target,title] of [['cashier','FECHAMENTO DE CAIXA'],['all','RESUMO DA COMANDA']]) {
+    const receipt = Buffer.from(title+'\nTOTAL: R$ 80,00\n');
+    const result = await service.print(receipt,null,{restaurantSlug:'maria-massas',report:true,target});
+    assert.equal(result.printerName,'CAIXA');
+    assert.ok(f.windows.at(-1).html.includes(title));
+    assert.match(f.windows.at(-1).html,/80,00/);
+    assert.equal(f.jobs.at(-1).pageSize.width,58000);
+  }
+  assert.deepEqual(f.jobs.map(job=>job.deviceName),['CAIXA','CAIXA']);
+  assert.equal(f.raw.length,0);
+  assert.equal(service.settings().printerName,'PIZZARIA');
+  assert.deepEqual(service.settings().routes['maria-massas'].cashierChannels,[]);
+});
+
+test('Maria Massas: honor the named cashier and never fall back to a production station or default', async t => {
+  const f = setup(t);
+  const devices = ['PIZZARIA','CAIXA','BALCAO 2'].map(name=>({name,isDefault:name==='PIZZARIA'}));
+  f.setPrinters(devices);
+  const rules={cashierPrinter:'BALCAO 2',products:{},categories:{},external:{},byName:{},fallback:'PIZZARIA'};
+  await f.service.save({printerName:'PIZZARIA',width:80,mode:'auto',fiscal:{printerName:'CAIXA',width:80},
+    routingUpdate:{slug:'maria-massas',rules}});
+  const print = () => f.service.print(sample,null,{restaurantSlug:'maria-massas',report:true,target:'cashier'});
+  await print();
+  f.setPrinters(devices.slice(0,2));
+  await assert.rejects(print(),/impressora|caixa/i);
+  assert.deepEqual(f.jobs.map(job=>job.deviceName),['BALCAO 2']);
+});
+
+test('Other stores still protect station printers from cashier reports', async t => {
+  const f = setup(t);
+  f.setPrinters(['PIZZARIA','CAIXA'].map(name=>({name})));
+  const rules={cashierPrinter:'CAIXA',products:{},categories:{},external:{},byName:{},fallback:'PIZZARIA'};
+  await f.service.save({printerName:'PIZZARIA',width:80,mode:'auto',routingUpdate:{slug:'outra',rules}});
+  await assert.rejects(f.service.print(sample,null,{restaurantSlug:'outra',report:true,target:'cashier'}),/reservada/);
+  assert.equal(f.jobs.length+f.raw.length,0);
+});
+
+test('Maria Massas: a legacy cashier name can differ in case, never guess a different device', async t => {
+  const f = setup(t);
+  f.setPrinters([{name:'PIZZARIA',isDefault:true},{name:'Caixa'}]);
+  const rules = {products:{},categories:{},external:{},byName:{},fallback:'PIZZARIA',cashierChannels:[]};
+  await f.service.save({printerName:'PIZZARIA',width:80,mode:'auto',routingUpdate:{slug:'maria-massas',rules}});
+  const report = () => f.service.print(sample,null,{restaurantSlug:'maria-massas',report:true,target:'cashier'});
+  await report();
+  f.setPrinters([{name:'PIZZARIA',isDefault:true},{name:'Caixa 2'}]);
+  await assert.rejects(report(),/caixa não encontrada/);
+  assert.deepEqual(f.jobs.map(job=>job.deviceName),['Caixa']);
+});
